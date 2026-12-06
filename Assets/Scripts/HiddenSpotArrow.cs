@@ -3,6 +3,7 @@ using UnityEngine;
 /// <summary>
 /// A green arrow that floats above the hiding spot the player is in, so it is easy to see where you hid.
 /// It appears when the player is hidden and disappears when he comes out.
+/// Online: the other players get an arrow too, in their own color.
 /// No scene setup needed: the script installs itself when the game starts.
 /// </summary>
 public class HiddenSpotArrow : MonoBehaviour
@@ -17,6 +18,7 @@ public class HiddenSpotArrow : MonoBehaviour
     public float spinSpeed = 90f;
 
     Transform arrow;
+    readonly System.Collections.Generic.Dictionary<PlayerController, Transform> others = new System.Collections.Generic.Dictionary<PlayerController, Transform>();
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     static void Install()
@@ -27,25 +29,50 @@ public class HiddenSpotArrow : MonoBehaviour
         DontDestroyOnLoad(go); // survives Restart (scene reload)
     }
 
-    void Awake() { arrow = BuildArrow(); arrow.gameObject.SetActive(false); }
+    void Awake() { arrow = BuildArrow(ArrowColor); arrow.gameObject.SetActive(false); }
 
     void LateUpdate()
     {
-        PlayerController p = PlayerController.Instance;
+        PlayerController me = PlayerController.Instance;
         GameManager gm = GameManager.Instance;
-        bool show = p != null && gm != null && gm.IsPlaying && p.IsHidden && p.CurrentSpot != null;
-        if (arrow.gameObject.activeSelf != show) arrow.gameObject.SetActive(show);
+        Place(arrow, me, gm);
+
+        // The other players: one arrow each, in the player's color.
+        foreach (PlayerController p in PlayerController.All)
+        {
+            if (p == null || p == me) continue;
+            if (!others.TryGetValue(p, out Transform a) || a == null)
+            {
+                a = BuildArrow(p.SlotColor);
+                others[p] = a;
+            }
+            Place(a, p, gm);
+        }
+        // Players who left: their arrows go.
+        var gone = new System.Collections.Generic.List<PlayerController>();
+        foreach (var kv in others) if (kv.Key == null || !PlayerController.All.Contains(kv.Key)) gone.Add(kv.Key);
+        foreach (PlayerController p in gone)
+        {
+            if (others[p] != null) Destroy(others[p].gameObject);
+            others.Remove(p);
+        }
+    }
+
+    void Place(Transform a, PlayerController p, GameManager gm)
+    {
+        bool show = p != null && gm != null && gm.IsPlaying && p.Alive && p.IsHidden && p.CurrentSpot != null;
+        if (a.gameObject.activeSelf != show) a.gameObject.SetActive(show);
         if (!show) return;
 
         Vector3 anchor = p.CurrentSpot.BarAnchor;
         float y = anchor.y - 0.7f + height + 0.45f + Mathf.Sin(Time.unscaledTime * bounceSpeed) * bounce;
-        arrow.position = new Vector3(anchor.x, y, anchor.z);
-        arrow.Rotate(0f, spinSpeed * Time.unscaledDeltaTime, 0f, Space.World);
+        a.position = new Vector3(anchor.x, y, anchor.z);
+        a.Rotate(0f, spinSpeed * Time.unscaledDeltaTime, 0f, Space.World);
     }
 
     // ------------------------------------------------------------------ the arrow (points down)
 
-    Transform BuildArrow()
+    Transform BuildArrow(Color color)
     {
         var root = new GameObject("Arrow").transform;
         root.SetParent(transform, false);
@@ -53,8 +80,8 @@ public class HiddenSpotArrow : MonoBehaviour
         Shader s = Shader.Find("Universal Render Pipeline/Unlit");
         if (s == null) s = Shader.Find("Unlit/Color");
         var mat = new Material(s);
-        mat.color = ArrowColor;
-        if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", ArrowColor);
+        mat.color = color;
+        if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
 
         // shaft
         GameObject shaft = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -77,7 +104,7 @@ public class HiddenSpotArrow : MonoBehaviour
         lg.transform.localPosition = new Vector3(0f, 0.4f, 0f);
         Light l = lg.AddComponent<Light>();
         l.type = LightType.Point;
-        l.color = ArrowColor;
+        l.color = color;
         l.range = 3.5f;
         l.intensity = 1.2f;
         l.shadows = LightShadows.None;
