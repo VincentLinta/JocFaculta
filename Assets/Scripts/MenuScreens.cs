@@ -177,8 +177,10 @@ public class MenuScreens : MonoBehaviour
             menuButtons.Add(b);
         }
 
+        BuildNameField(mainButtons);
+
         statusText = Txt("Status", m, "", bodyFont, 26, TextAnchor.UpperLeft, new Color(1f, 0.75f, 0.45f));
-        Place(statusText.rectTransform, new Vector2(0f, 1f), new Vector2(620f, -660f), new Vector2(900f, 120f));
+        Place(statusText.rectTransform, new Vector2(0f, 1f), new Vector2(620f, -820f), new Vector2(900f, 120f));
         statusText.horizontalOverflow = HorizontalWrapMode.Wrap;
 
         BuildJoin(m);
@@ -203,6 +205,35 @@ public class MenuScreens : MonoBehaviour
     Text lobbyCode, lobbyPlayers, lobbyHint;
     MenuButton lobbyStart;
     readonly List<MenuButton> lobbyButtons = new List<MenuButton>();
+
+    InputField nameInput;
+
+    /// <summary>"YOUR NAME" box: the name the other players see online (saved on this computer).</summary>
+    void BuildNameField(RectTransform parent)
+    {
+        Text label = Txt("NameLabel", parent, "YOUR NAME", bodyFont, 24, TextAnchor.LowerLeft, new Color(0.9f, 0.85f, 0.8f, 0.8f));
+        Place(label.rectTransform, new Vector2(0f, 1f), new Vector2(624f, -700f), new Vector2(420f, 36f));
+
+        Image box = Img("NameBox", parent, new Color(0.08f, 0.03f, 0.03f, 0.85f), roundSprite);
+        box.type = Image.Type.Sliced;
+        box.raycastTarget = true;
+        Place(box.rectTransform, new Vector2(0f, 1f), new Vector2(620f, -734f), new Vector2(420f, 66f));
+        Text input = Txt("Text", box.rectTransform, "", bodyFont, 32, TextAnchor.MiddleLeft, Bone);
+        Stretch(input.rectTransform);
+        input.rectTransform.offsetMin = new Vector2(22f, 0f);
+        input.rectTransform.offsetMax = new Vector2(-22f, 0f);
+        input.supportRichText = false;
+        Text placeholder = Txt("Placeholder", box.rectTransform, "Player", bodyFont, 30, TextAnchor.MiddleLeft, new Color(1f, 1f, 1f, 0.3f));
+        Stretch(placeholder.rectTransform);
+        placeholder.rectTransform.offsetMin = new Vector2(22f, 0f);
+        nameInput = box.gameObject.AddComponent<InputField>();
+        nameInput.textComponent = input;
+        nameInput.placeholder = placeholder;
+        nameInput.characterLimit = PlayerController.MaxNameLength;
+        nameInput.onValidateInput = (text, index, c) => c == '<' || c == '>' || char.IsControl(c) ? '\0' : c;
+        nameInput.text = PlayerController.SavedName;
+        nameInput.onValueChanged.AddListener(v => PlayerController.SavedName = v);
+    }
 
     void BuildJoin(RectTransform m)
     {
@@ -324,7 +355,7 @@ public class MenuScreens : MonoBehaviour
         if (lobbyPanel.gameObject.activeSelf != lobby) lobbyPanel.gameObject.SetActive(lobby);
 
         statusText.text = NetSession.Status;
-        statusText.rectTransform.anchoredPosition = lobby ? new Vector2(136f, -1075f) : new Vector2(620f, -660f);
+        statusText.rectTransform.anchoredPosition = lobby ? new Vector2(136f, -1075f) : new Vector2(620f, -820f);
 
         if (join) for (int i = 0; i < joinButtons.Count; i++) UpdateButton(joinButtons[i], dt, appear);
         if (!lobby) return;
@@ -567,7 +598,7 @@ public class MenuScreens : MonoBehaviour
                 if (kb.escapeKey.wasPressedThisFrame) ShowJoin(false);
                 else if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) DoJoin();
             }
-            else if (!how && !lobby && !NetSession.Busy && kb.enterKey.wasPressedThisFrame) OnMenuButton(0);
+            else if (!how && !lobby && !NetSession.Busy && kb.enterKey.wasPressedThisFrame && !nameInput.isFocused) OnMenuButton(0);
         }
     }
 

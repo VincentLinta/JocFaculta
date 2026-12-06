@@ -71,6 +71,7 @@ public class PlayerController : NetworkBehaviour
     readonly NetworkVariable<byte> netFlags = new NetworkVariable<byte>(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     readonly NetworkVariable<short> netSpot = new NetworkVariable<short>(-1, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     readonly NetworkVariable<byte> netCard = new NetworkVariable<byte>(NoCard, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    readonly NetworkVariable<Unity.Collections.FixedString64Bytes> netName = new NetworkVariable<Unity.Collections.FixedString64Bytes>(default, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     // Written by the host.
     readonly NetworkVariable<byte> netSlot = new NetworkVariable<byte>();
     readonly NetworkVariable<bool> netAlive = new NetworkVariable<bool>(true);
@@ -82,7 +83,37 @@ public class PlayerController : NetworkBehaviour
     /// <summary>0..3, decides the color and the start tile.</summary>
     public int Slot => netSlot.Value;
     public Color SlotColor => SlotColors[Mathf.Clamp(Slot, 0, SlotColors.Length - 1)];
-    public string DisplayName => "Player " + (Slot + 1);
+    /// <summary>The name the player typed on the main menu ("Player N" when empty).</summary>
+    public string DisplayName
+    {
+        get
+        {
+            string n = netName.Value.ToString();
+            return string.IsNullOrWhiteSpace(n) ? "Player " + (Slot + 1) : n;
+        }
+    }
+
+    const string NameKey = "MS_PlayerName";
+    public const int MaxNameLength = 16;
+
+    static string savedName;
+
+    /// <summary>
+    /// The name typed on the main menu. Saved on this computer, but kept per running copy of the game,
+    /// so two copies on one PC can use different names.
+    /// </summary>
+    public static string SavedName
+    {
+        get => savedName ??= PlayerPrefs.GetString(NameKey, "");
+        set
+        {
+            string n = (value ?? "").Trim();
+            if (n.Length > MaxNameLength) n = n.Substring(0, MaxNameLength);
+            savedName = n;
+            PlayerPrefs.SetString(NameKey, n);
+            PlayerPrefs.Save();
+        }
+    }
     /// <summary>False once the clown caught him (online he watches the others from then on).</summary>
     public bool Alive => netAlive.Value;
     /// <summary>True when he got away this round (escape door / car): out of the house until the next round.</summary>
@@ -349,6 +380,8 @@ public class PlayerController : NetworkBehaviour
         if (netSpot.Value != spot) netSpot.Value = spot;
         byte card = heldCard.HasValue ? (byte)heldCard.Value : NoCard;
         if (netCard.Value != card) netCard.Value = card;
+        string name = SavedName;
+        if (netName.Value.ToString() != name) netName.Value = new Unity.Collections.FixedString64Bytes(name);
     }
 
     /// <summary>Shows the model only while it is in the house, playing, and not hidden / caught / gone.</summary>
