@@ -26,8 +26,8 @@
 - Every machine builds the same house from a seed the host sends when the match starts.
 
 ## Lifecycle
-- Slots (color, Player N) are assigned by the host on join. Joining is refused when the game is full (4) or a match is running.
-- Play again: the host reloads the scene for everyone, and they land in the lobby.
+- Slots (color) are assigned by the host on join; each player shows the name typed on the main menu (owner NetworkVariable, "Player N" when empty). Joining is refused when the game is full (4) or a match is running.
+- Play again: the host reloads the scene for everyone and starts the next match with the players still connected, without the lobby.
 - If the host leaves, the session ends for everyone and they return to the menu. There is no host migration.
 
 ## Verified
@@ -37,7 +37,8 @@ In Multiplayer Play Mode, with the main Editor hosting over Relay and one clone 
 - the hiding phase waits for both players
 - round 1 ends with the police and round 2 starts
 - an exposed player is caught, and the other wins on both screens
-- play again returns both players to the lobby, and a second match starts
+- play again starts a new match straight away, and both players can move
+- the names and the colored arrows over hidden teammates show on both screens
 
 Both consoles showed zero errors.
 Not tested: added latency, three or four players, and disconnecting in the middle of a match.
