@@ -451,6 +451,7 @@ public class PlayerController : NetworkBehaviour
     void UpdateMouse()
     {
         Mouse mouse = Mouse.current;
+        if (cam == null) cam = Camera.main; // the scene (and its camera) is reloaded on "play again"
         if (mouse == null || cam == null) return;
 
         // Clicks on buttons must not move the player.
