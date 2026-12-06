@@ -5,7 +5,7 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 
 /// <summary>
-/// Tools > Hide And Seek > Export Project Memory Snapshot.
+/// Tools > Murder Seek > Export Project Memory Snapshot.
 /// Writes Assets/ProjectMemory/10_SCENE_SNAPSHOT.md from the open scene: root hierarchy,
 /// hiding spots, waypoints and the main public field values. Read-only: it never changes the scene.
 /// </summary>
@@ -14,7 +14,7 @@ public static class ProjectMemoryExporter
     const string Folder = "Assets/ProjectMemory";
     const string FileName = "10_SCENE_SNAPSHOT.md";
 
-    [MenuItem("Tools/Hide And Seek/Export Project Memory Snapshot")]
+    [MenuItem("Tools/Murder Seek/Export Project Memory Snapshot")]
     public static string Export()
     {
         var sb = new StringBuilder();
@@ -22,7 +22,7 @@ public static class ProjectMemoryExporter
         sb.AppendLine("# 10 - Scene snapshot (auto-generated)");
         sb.AppendLine();
         sb.AppendLine($"Generated: {System.DateTime.Now:yyyy-MM-dd HH:mm} from scene `{scene.path}` (edit mode values).");
-        sb.AppendLine("Regenerate with **Tools > Hide And Seek > Export Project Memory Snapshot**. Do not edit by hand.");
+        sb.AppendLine("Regenerate with **Tools > Murder Seek > Export Project Memory Snapshot**. Do not edit by hand.");
         sb.AppendLine();
 
         sb.AppendLine("## Root hierarchy (2 levels)");

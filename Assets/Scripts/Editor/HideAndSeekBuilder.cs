@@ -8,8 +8,8 @@ using UnityEngine.SceneManagement;
 
 /// <summary>
 /// Builds the hide-and-seek horror scene from Unity primitives.
-/// Tools > Hide And Seek > 1..5 builds a fresh scene (v2: grid, turns, clown, detailed map, steady lights).
-/// Tools > Hide And Seek > Upgrade v2 > Part 1..4 upgrades an existing v1 scene in place.
+/// Tools > Murder Seek > 1..5 builds a fresh scene (v2: grid, turns, clown, detailed map, steady lights).
+/// Tools > Murder Seek > Upgrade v2 > Part 1..4 upgrades an existing v1 scene in place.
 /// </summary>
 public static class HideAndSeekBuilder
 {
@@ -32,7 +32,7 @@ public static class HideAndSeekBuilder
     // ======================================================================
     // PHASE 1 - MAP
     // ======================================================================
-    [MenuItem("Tools/Hide And Seek/1 - Build Map")]
+    [MenuItem("Tools/Murder Seek/1 - Build Map")]
     public static void BuildMap()
     {
         LoadMaterials();
@@ -814,7 +814,7 @@ public static class HideAndSeekBuilder
     // ======================================================================
     // PHASE 2 - HIDING SPOTS
     // ======================================================================
-    [MenuItem("Tools/Hide And Seek/2 - Build Hiding Spots")]
+    [MenuItem("Tools/Murder Seek/2 - Build Hiding Spots")]
     public static void BuildHidingSpots()
     {
         LoadMaterials();
@@ -1006,7 +1006,7 @@ public static class HideAndSeekBuilder
     // ======================================================================
     // PHASE 3 - PLAYER + GRID
     // ======================================================================
-    [MenuItem("Tools/Hide And Seek/3 - Build Player")]
+    [MenuItem("Tools/Murder Seek/3 - Build Player")]
     public static void BuildPlayer()
     {
         LoadMaterials();
@@ -1150,7 +1150,7 @@ public static class HideAndSeekBuilder
     // ======================================================================
     // PHASE 4 - KILLER (CLOWN)
     // ======================================================================
-    [MenuItem("Tools/Hide And Seek/4 - Build Killer")]
+    [MenuItem("Tools/Murder Seek/4 - Build Killer")]
     public static void BuildKiller()
     {
         LoadMaterials();
@@ -1280,7 +1280,7 @@ public static class HideAndSeekBuilder
     // ======================================================================
     // PHASE 5 - GAME LOOP + UI
     // ======================================================================
-    [MenuItem("Tools/Hide And Seek/5 - Build Game Loop")]
+    [MenuItem("Tools/Murder Seek/5 - Build Game Loop")]
     public static void BuildGameLoop()
     {
         LoadMaterials();
@@ -1305,7 +1305,7 @@ public static class HideAndSeekBuilder
         Save("Phase 5 - Game Loop");
     }
 
-    [MenuItem("Tools/Hide And Seek/Build All Phases")]
+    [MenuItem("Tools/Murder Seek/Build All Phases")]
     public static void BuildAll()
     {
         BuildMap();
@@ -1318,7 +1318,7 @@ public static class HideAndSeekBuilder
     // ======================================================================
     // UPGRADE v1 -> v2 (in place, nothing rebuilt from scratch)
     // ======================================================================
-    [MenuItem("Tools/Hide And Seek/Upgrade v2/Part 1 - Steady Lights")]
+    [MenuItem("Tools/Murder Seek/Upgrade v2/Part 1 - Steady Lights")]
     public static void UpgradeLights()
     {
         LoadMaterials();
@@ -1341,7 +1341,7 @@ public static class HideAndSeekBuilder
         Save("Upgrade Part 1 - Steady Lights");
     }
 
-    [MenuItem("Tools/Hide And Seek/Upgrade v2/Part 2 - Grid And Turns")]
+    [MenuItem("Tools/Murder Seek/Upgrade v2/Part 2 - Grid And Turns")]
     public static void UpgradeGrid()
     {
         LoadMaterials();
@@ -1377,7 +1377,7 @@ public static class HideAndSeekBuilder
         Save("Upgrade Part 2 - Grid And Turns");
     }
 
-    [MenuItem("Tools/Hide And Seek/Upgrade v2/Part 3 - Clown Killer")]
+    [MenuItem("Tools/Murder Seek/Upgrade v2/Part 3 - Clown Killer")]
     public static void UpgradeClown()
     {
         LoadMaterials();
@@ -1389,7 +1389,7 @@ public static class HideAndSeekBuilder
         Save("Upgrade Part 3 - Clown Killer");
     }
 
-    [MenuItem("Tools/Hide And Seek/Upgrade v2/Part 4 - Map Details")]
+    [MenuItem("Tools/Murder Seek/Upgrade v2/Part 4 - Map Details")]
     public static void UpgradeMapDetails()
     {
         LoadMaterials(); // also darkens wall colors

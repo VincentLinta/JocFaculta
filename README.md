@@ -1,4 +1,4 @@
-# Hide & seek & escape
+# Murder Seek
 
 A top-down isometric horror hide-and-seek game prototype made in Unity.
 

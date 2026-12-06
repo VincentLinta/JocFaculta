@@ -2,7 +2,7 @@
 
 ## Hard rules
 
-1. **Never run Tools > Hide And Seek > 1..5 / Build All Phases / Upgrade v2 over the existing scene.** They delete and
+1. **Never run Tools > Murder Seek > 1..5 / Build All Phases / Upgrade v2 over the existing scene.** They delete and
    rebuild objects. Change the existing objects and scripts instead, and update the builder so a rebuild *would*
    reproduce the change (but do not run it).
 2. **Back up before big changes:** copy `Assets/Scenes/SampleScene.unity` (and `.meta`) and the `Assets/Scripts` folder,
@@ -12,7 +12,7 @@
 5. Do not claim something works unless it was tested in Play mode; say what was not tested.
 6. No downloaded assets; primitives and generated audio only (unless the owner adds a file, e.g. `Assets/Audio/Music/`).
 7. **Standing rule:** at the end of every task, append an entry to `06_CHANGELOG.md`, update any doc that changed,
-   run **Tools > Hide And Seek > Export Project Memory Snapshot**, and tell the owner which docs were updated.
+   run **Tools > Murder Seek > Export Project Memory Snapshot**, and tell the owner which docs were updated.
 
 ## Git
 

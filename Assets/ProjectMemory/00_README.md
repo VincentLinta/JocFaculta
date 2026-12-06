@@ -2,7 +2,7 @@
 
 > **RO (rezumat):** Joc horror de ascunselea în timp real (fază de ascuns 60 s, apoi fază de căutare 30 s), pe o grilă de pătrățele 2x2, făcut doar din forme Unity.
 > Te ascunzi 60 s, apoi clovnul verifică locurile de ascuns în ordine aleatorie; supraviețuiești 30 s.
-> Citește întâi `09_WORKING_WITH_AI.md`: nu rula niciodată Tools > Hide And Seek peste scena existentă.
+> Citește întâi `09_WORKING_WITH_AI.md`: nu rula niciodată Tools > Murder Seek peste scena existentă.
 
 ## What the game is
 
@@ -14,7 +14,7 @@ and you win. Keys/exits of the old goal are switched off (`GameManager.useKeysAn
 
 - Look: fixed isometric camera (pitch 52 deg, yaw 45 deg), dark, steady warm lamps, light fog, all from Unity primitives.
 - No downloaded assets: every model is primitives, every sound and all music is generated in code (`AudioManager`).
-- Engine: Unity 6.6 (6000.6.8f1), URP, new Input System. Project folder: `<project root>` (the `jocfaculta` folder).
+- Engine: Unity 6.6 (6000.6.8f1), URP, new Input System. Project folder: `<project root>` (the `murder-seek` folder).
 
 ## How to open and play
 
@@ -45,14 +45,14 @@ and you win. Keys/exits of the old goal are switched off (`GameManager.useKeysAn
 | `07_PROTECTED_AND_TESTED.md` | Confirmed-working behavior and how to test each |
 | `08_KNOWN_ISSUES_AND_TODO.md` | Known problems and ideas |
 | `09_WORKING_WITH_AI.md` | Rules for anyone (human or AI) editing this project; MCP setup |
-| `10_SCENE_SNAPSHOT.md` | Auto-generated live scene data (Tools > Hide And Seek > Export Project Memory Snapshot) |
+| `10_SCENE_SNAPSHOT.md` | Auto-generated live scene data (Tools > Murder Seek > Export Project Memory Snapshot) |
 
 Anything marked **unverified** was not checked against the live project.
 
 ## Folder map
 
 ```
-jocfaculta/
+murder-seek/
   AI_READ_ME_FIRST.md          pointer to this folder
   Assets/
     Scenes/SampleScene.unity   the only game scene

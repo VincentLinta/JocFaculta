@@ -17,7 +17,7 @@
 7. When the Unity editor window is not focused, frames slow down, so animations and UI timers look slower in tests
    (not a game bug).
 8. Harmless Console warning from the MCP package: `[WebSocket] Unexpected receive error: WebSocket is not initialised`.
-9. A full rebuild with Tools > Hide And Seek > Build All Phases was **not** run after v3 (unverified that it reproduces the
+9. A full rebuild with Tools > Murder Seek > Build All Phases was **not** run after v3 (unverified that it reproduces the
    scene exactly; it is designed to).
 10. Not tested by the AI: real mouse/keyboard play, how the sounds actually sound, the win flow through the west exit with
     random keys (the exit itself was tested in v6).

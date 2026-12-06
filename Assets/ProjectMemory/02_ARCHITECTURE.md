@@ -96,13 +96,13 @@ Bounds centered on the object: position (0,0,5), `size` (70,10,64). Used by spaw
 ## Editor scripts (`Assets/Scripts/Editor`)
 
 ### HideAndSeekBuilder
-Menu **Tools > Hide And Seek**: `1 - Build Map` .. `5 - Build Game Loop`, `Build All Phases` (fresh scene build,
+Menu **Tools > Murder Seek**: `1 - Build Map` .. `5 - Build Game Loop`, `Build All Phases` (fresh scene build,
 reproduces the current design incl. north wing, second exit, key placer), and `Upgrade v2/*` (old in-place upgrades).
 Public in-place upgrade functions used through MCP: `AlignWallsToGrid`, `AddSecondExit`, `UpgradeNorthWing`,
 `AddKeyPlacer`, `BuildHumanModel`. **Never run the build menus over the existing scene** (they delete and rebuild).
 
 ### ProjectMemoryExporter
-Menu **Tools > Hide And Seek > Export Project Memory Snapshot**: writes `Assets/ProjectMemory/10_SCENE_SNAPSHOT.md`. Read-only.
+Menu **Tools > Murder Seek > Export Project Memory Snapshot**: writes `Assets/ProjectMemory/10_SCENE_SNAPSHOT.md`. Read-only.
 
 ## Scene hierarchy (`Assets/Scenes/SampleScene.unity`, verified 2026-11-08)
 

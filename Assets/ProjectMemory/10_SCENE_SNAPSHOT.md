@@ -1,7 +1,7 @@
 # 10 - Scene snapshot (auto-generated)
 
 Generated: 2026-11-08 16:48 from scene `Assets/Scenes/SampleScene.unity` (edit mode values).
-Regenerate with **Tools > Hide And Seek > Export Project Memory Snapshot**. Do not edit by hand.
+Regenerate with **Tools > Murder Seek > Export Project Memory Snapshot**. Do not edit by hand.
 
 ## Root hierarchy (2 levels)
 
