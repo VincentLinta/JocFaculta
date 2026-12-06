@@ -32,6 +32,8 @@ public class AudioManager : MonoBehaviour
     AudioSource stepSource;
     AudioClip[] stoneSteps; // a few variations so steps never sound identical
     AudioSource killerSource;
+    AudioSource[] killerPool; // one source per sound, so a new sound never re-pans / re-pitches one still playing
+    int killerPoolNext;
     AudioClip[] clips;
     float chaseMix;
     float duck = 1f;
@@ -160,6 +162,12 @@ public class AudioManager : MonoBehaviour
         stepSource.playOnAwake = false;
         killerSource = gameObject.AddComponent<AudioSource>();
         killerSource.playOnAwake = false;
+        killerPool = new AudioSource[4];
+        for (int i = 0; i < killerPool.Length; i++)
+        {
+            killerPool[i] = gameObject.AddComponent<AudioSource>();
+            killerPool[i].playOnAwake = false;
+        }
 
         // New music layers on top of the old drone + heartbeat.
         baseScale = baseLayerLevel;
@@ -396,6 +404,7 @@ public class AudioManager : MonoBehaviour
         float beat = bar / 4f;
 
         // Chord: Am - Fmaj7 - Dm - E, sometimes an eerie flat-second or tritone chord instead.
+        if (musicRng == null) musicRng = new System.Random(); // lost when scripts reload during Play
         int chord = barIndex % 4;
         if (barIndex % 4 != 0 && musicRng.NextDouble() < 0.12) chord = musicRng.NextDouble() < 0.5 ? 4 : 5;
         AudioSource pad = padSources[barIndex % 2];
@@ -554,8 +563,15 @@ public class AudioManager : MonoBehaviour
 
     void PlaySfxAt(Sfx s, Vector3 worldPosition)
     {
+        // Heard from the local player; once out (caught / got away), from the point the camera looks at.
         PlayerController player = PlayerController.Instance;
-        Vector3 listener = player != null ? player.transform.position : worldPosition;
+        Vector3 listener = worldPosition;
+        if (player != null && player.InHouse) listener = player.transform.position;
+        else if (Camera.main != null)
+        {
+            Transform c = Camera.main.transform;
+            if (new Plane(Vector3.up, Vector3.zero).Raycast(new Ray(c.position, c.forward), out float d)) listener = c.position + c.forward * d;
+        }
         Vector3 offset = worldPosition - listener;
         offset.y = 0f;
         float dist = offset.magnitude;
@@ -568,9 +584,11 @@ public class AudioManager : MonoBehaviour
         if (cam != null && dist > 0.5f)
             pan = Mathf.Clamp(Vector3.Dot(offset / dist, cam.transform.right) * 0.8f, -0.8f, 0.8f);
 
-        killerSource.panStereo = pan;
-        killerSource.pitch = UnityEngine.Random.Range(0.92f, 1.08f);
-        killerSource.PlayOneShot(clips[(int)s], sfxVolume * killerSfxVolume * level);
+        AudioSource src = killerPool[killerPoolNext++ % killerPool.Length];
+        src.Stop();
+        src.panStereo = pan;
+        src.pitch = UnityEngine.Random.Range(0.92f, 1.08f);
+        src.PlayOneShot(clips[(int)s], sfxVolume * killerSfxVolume * level);
     }
 
     AudioSource MakeLoop(AudioClip clip)

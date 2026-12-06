@@ -6,6 +6,7 @@ using UnityEngine.InputSystem;
 /// while he is hunting (chase phase), so you can watch him search.
 /// Right mouse button + drag: orbit around the player (full 360 degrees horizontally, pitch limited).
 /// Mouse wheel: zoom in / out (limited).
+/// Online: the target is the local player. A caught player watches the clown (or another player; TAB / click switches).
 /// Uses only the new Input System (the legacy UnityEngine.Input class is disabled in this project).
 /// </summary>
 public class CameraFollow : MonoBehaviour
@@ -52,6 +53,8 @@ public class CameraFollow : MonoBehaviour
     Vector3 followVelocity;
     Transform currentFocus;
     float switchUntil;
+    float menuYaw = 30f;
+    bool menuWasOn;
 
     public static CameraFollow Instance { get; private set; }
     Transform overrideFocus;
@@ -59,25 +62,67 @@ public class CameraFollow : MonoBehaviour
 
     void Awake() { Instance = this; }
 
-    /// <summary>Moves the camera to look at something (e.g. the exit that just opened) for a few seconds.</summary>
+    /// <summary>Moves the camera to look at something (e.g. the exit that just opened) for a few seconds of game time.</summary>
     public void FocusOn(Transform t, float seconds)
     {
         overrideFocus = t;
-        overrideUntil = Time.unscaledTime + seconds;
+        overrideUntil = Time.time + seconds; // game time: pausing does not cut the shot short
     }
 
-    /// <summary>The player, or the killer while he is hunting.</summary>
+    Transform deathFocus;
+
+    /// <summary>Game over: the camera closes in on the clown (works while time slows to a stop).</summary>
+    public void DeathShot(Transform killer)
+    {
+        deathFocus = killer;
+        targetDistance = minDistance;
+    }
+
+    [Header("Main menu")]
+    public Vector3 menuCenter = new Vector3(0f, 0f, 4f);
+    public float menuDistance = 46f;
+    public float menuPitch = 38f;
+    public float menuOrbitSpeed = 5f;
+
+    bool Overriding => overrideFocus != null && Time.time < overrideUntil;
+
+    /// <summary>Spectating: the player being watched (null = the clown).</summary>
+    public PlayerController Watched { get; private set; }
+
+    /// <summary>The local player, or the killer while he is hunting (or who a caught player watches).</summary>
     Transform GetFocus()
     {
-        if (overrideFocus != null && Time.unscaledTime < overrideUntil) return overrideFocus;
-        // While the player runs for the exit, watch the player, not the clown.
-        if (GameManager.Instance != null && GameManager.Instance.EscapeActive) return target;
-        if (followKillerWhenHunting)
+        if (deathFocus != null) return deathFocus;
+        if (Overriding) return overrideFocus;
+        PlayerController me = PlayerController.Instance;
+        KillerAI killer = KillerAI.Instance;
+        bool killerOut = killer != null && killer.IsHunting;
+        // Driving away: watch the car.
+        if (CarEscape.Running && CarEscape.Driver != null && CarEscape.Driver == me && CarEscape.CarTransform != null) return CarEscape.CarTransform;
+        // Caught or gone for this round: watch the others.
+        GameManager gm = GameManager.Instance;
+        if (me != null && !me.InHouse && gm != null && gm.IsPlaying)
         {
-            KillerAI killer = KillerAI.Instance;
-            if (killer != null && killer.IsHunting) return killer.transform;
+            if (Watched != null && Watched.InHouse) return Watched.transform;
+            if (killerOut) return killer.transform;
+            foreach (PlayerController p in PlayerController.All) if (p != null && p.InHouse) return p.transform;
+            return killer != null && killerOut ? killer.transform : target;
         }
+        // While the player runs for the exit, watch the player, not the clown.
+        if (me != null && me.IsEscaping) return target;
+        if (CarEscape.Running) return target;
+        if (followKillerWhenHunting && killerOut) return killer.transform;
         return target;
+    }
+
+    /// <summary>Spectating: the next one to watch (the clown, then each player still in the house).</summary>
+    void CycleWatched()
+    {
+        var list = new System.Collections.Generic.List<PlayerController>();
+        foreach (PlayerController p in PlayerController.All) if (p != null && p.InHouse) list.Add(p);
+        list.Sort((a, b) => a.Slot.CompareTo(b.Slot));
+        int i = Watched != null ? list.IndexOf(Watched) : -1;
+        Watched = i + 1 < list.Count ? list[i + 1] : null; // past the last player: back to the clown
     }
 
     void Start()
@@ -91,7 +136,32 @@ public class CameraFollow : MonoBehaviour
 
     void LateUpdate()
     {
-        if (!target) return;
+        if (PlayerController.Instance != null) target = PlayerController.Instance.transform;
+
+        // Main menu (and the lobby): a slow orbit around the whole house.
+        GameManager gm = GameManager.Instance;
+        if (gm != null && gm.State == GameManager.GameState.Menu || !target)
+        {
+            menuYaw += menuOrbitSpeed * Time.unscaledDeltaTime;
+            Quaternion mrot = Quaternion.Euler(menuPitch, menuYaw, 0f);
+            transform.rotation = mrot;
+            transform.position = menuCenter - mrot * Vector3.forward * menuDistance;
+            if (target) followPoint = target.position;
+            menuWasOn = true;
+            return;
+        }
+        if (menuWasOn) { menuWasOn = false; SnapToTarget(); }
+
+        // Spectating: TAB or a left click switches who is watched.
+        PlayerController me = PlayerController.Instance;
+        if (me != null && !me.Alive && gm != null && gm.IsPlaying)
+        {
+            bool tab = Keyboard.current != null && Keyboard.current.tabKey.wasPressedThisFrame;
+            bool click = Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame
+                         && (UnityEngine.EventSystems.EventSystem.current == null || !UnityEngine.EventSystems.EventSystem.current.IsPointerOverGameObject());
+            if (tab || click) CycleWatched();
+        }
+        else Watched = null;
 
         // Time.timeScale is 0 while paused and on the YOU DIED / YOU ESCAPED screens:
         // the camera must not move then (the wheel would also move the volume slider).
@@ -121,14 +191,15 @@ public class CameraFollow : MonoBehaviour
         // Only the follow point is smoothed; the orbit offset is applied directly,
         // so rotating and zooming feel instant and the player stays centered.
         Transform focus = GetFocus();
+        if (focus == null) return;
         if (focus != currentFocus)
         {
             currentFocus = focus;
             switchUntil = Time.unscaledTime + switchSmoothTime * 1.5f; // slower glide while switching
         }
-        bool overriding = overrideFocus != null && Time.unscaledTime < overrideUntil;
+        bool overriding = Overriding || deathFocus != null;
         float smooth = overriding ? 0.3f : (Time.unscaledTime < switchUntil ? switchSmoothTime : smoothTime);
-        followPoint = Vector3.SmoothDamp(followPoint, focus.position, ref followVelocity, smooth);
+        followPoint = Vector3.SmoothDamp(followPoint, focus.position, ref followVelocity, smooth, Mathf.Infinity, Time.unscaledDeltaTime);
         ApplyTransform();
     }
 
@@ -137,6 +208,7 @@ public class CameraFollow : MonoBehaviour
     {
         if (!target) return;
         currentFocus = GetFocus();
+        if (currentFocus == null) return;
         followPoint = currentFocus.position;
         followVelocity = Vector3.zero;
         switchUntil = 0f;
