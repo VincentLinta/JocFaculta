@@ -3,21 +3,21 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// The rescue scene that plays when the search time runs out: the main entrance (the east exit door) slides open,
-/// a police car with flashing lights waits outside and three officers walk in. The camera follows them, the clown
-/// runs away, and then the player wins. Everything is built at runtime from primitives: no scene setup needed.
+/// The scene that ends every survived round: the main entrance (the east exit door) slides open, a police car with
+/// flashing lights waits outside and three officers walk in. The clown runs away, the officers look around, walk back
+/// out and the door closes; then the next round starts. Built at runtime from primitives and destroyed afterwards.
 /// Created by the GameManager (see GameManager.StartPoliceArrival).
 /// </summary>
 public class PoliceArrival : MonoBehaviour
 {
     [Tooltip("Walking speed of the officers (units per second).")]
-    public float walkSpeed = 3.6f;
+    public float walkSpeed = 4.4f;
     [Tooltip("How far outside the door the officers start.")]
     public float startOutside = 9f;
     [Tooltip("How far inside the room the leading officer stops.")]
     public float walkInside = 7f;
     [Tooltip("Seconds the camera stays on the officers after they stopped.")]
-    public float holdSeconds = 2f;
+    public float holdSeconds = 1.6f;
 
     public bool CanPlay { get; private set; }
 
@@ -148,14 +148,31 @@ public class PoliceArrival : MonoBehaviour
 
     // ------------------------------------------------------------------ officers
 
+    static readonly float[] SideSlot = { 0f, 1.3f, -1.3f };
+
+    /// <summary>
+    /// Sideways position of an officer: in line with the door while near the wall (so nobody walks through the frame),
+    /// out to his side slot once he is well inside. Moving in: spread after 1.6 m; moving out: back in line well before the wall.
+    /// </summary>
+    void Spread(int i, Officer o, bool goingIn)
+    {
+        Vector3 rel = o.root.position - doorPos;
+        float depth = Vector3.Dot(rel, inward);
+        float lateral = Vector3.Dot(rel, side);
+        // Walking out is faster (1.4x), so they line up earlier and quicker.
+        float target = depth > (goingIn ? 1.6f : 4.6f) ? SideSlot[i] : 0f;
+        float next = Mathf.MoveTowards(lateral, target, (goingIn ? 2.2f : 3.5f) * Time.deltaTime);
+        o.root.position += side * (next - lateral);
+    }
+
     void BuildOfficers()
     {
-        // lead officer in front, two behind him on both sides
+        // Single file through the door (it is only one tile wide); inside, the two behind step out to the sides.
         Vector3[] offsets =
         {
             Vector3.zero,
-            side * 1.3f - inward * 1.1f,
-            -side * 1.3f - inward * 1.1f,
+            -inward * 1.3f,
+            -inward * 2.6f,
         };
         Vector3 start = doorPos - inward * startOutside;
         for (int i = 0; i < offsets.Length; i++)
@@ -241,6 +258,10 @@ public class PoliceArrival : MonoBehaviour
 
     void Update()
     {
+        // Game over / paused: the siren must not keep wailing behind the menus.
+        GameManager gm = GameManager.Instance;
+        if (sirenSource != null && sirenSource.isPlaying && (gm == null || !gm.IsPlaying)) sirenSource.Stop();
+
         // flashing red / blue (works while the scene plays; stops mattering when the game ends)
         float t = Time.unscaledTime * 6f;
         bool redOn = Mathf.Sin(t) > 0f;
@@ -266,12 +287,12 @@ public class PoliceArrival : MonoBehaviour
         // 1) the clown runs away, siren starts, camera glides to the entrance
         if (KillerAI.Instance != null) KillerAI.Instance.FleeFromPolice();
         if (sirenSource != null) sirenSource.Play();
-        SearchableObject.ShowToast("POLICE! Someone called them - you are saved!", new Color(0.45f, 0.7f, 1f), 5f);
         float total = 1.6f + (startOutside + walkInside) / walkSpeed + holdSeconds + 1f;
         if (cam != null) cam.FocusOn(lead.root, total);
         yield return Wait(1.4f);
 
         // 2) the main entrance opens (the door slides up, if there is one)
+        Vector3 doorClosed = doorT != null ? doorT.position : Vector3.zero;
         if (doorT != null && doorT.gameObject.activeInHierarchy)
         {
             Vector3 from = doorT.position;
@@ -294,10 +315,11 @@ public class PoliceArrival : MonoBehaviour
         {
             float step = walkSpeed * Time.deltaTime;
             walked += step;
-            foreach (Officer o in officers)
+            for (int i = 0; i < officers.Count; i++)
             {
-                o.root.position += inward * step;
-                Swing(o, step, true);
+                officers[i].root.position += inward * step;
+                Spread(i, officers[i], true);
+                Swing(officers[i], step, true);
             }
             if (cam != null && walked > 0.1f) cam.FocusOn(lead.root, 1.5f + holdSeconds); // keep the shot on them
             yield return null;
@@ -314,6 +336,33 @@ public class PoliceArrival : MonoBehaviour
             yield return null;
         }
 
+        // 5) all clear: they turn around and walk back out, the door closes, the next round can start
+        foreach (Officer o in officers) o.root.rotation = Quaternion.LookRotation(-inward);
+        if (cam != null) cam.FocusOn(lead.root, 0.6f);
+        float back = 0f;
+        float outDist = need * 0.75f;
+        while (back < outDist)
+        {
+            float step = walkSpeed * 1.4f * Time.deltaTime;
+            back += step;
+            for (int i = 0; i < officers.Count; i++)
+            {
+                officers[i].root.position -= inward * step;
+                Spread(i, officers[i], false);
+                Swing(officers[i], step, true);
+            }
+            yield return null;
+        }
+        if (doorT != null && doorT.gameObject.activeInHierarchy)
+        {
+            Vector3 from = doorT.position;
+            for (float e = 0f; e < 0.5f; e += Time.deltaTime)
+            {
+                doorT.position = Vector3.Lerp(from, doorClosed, Mathf.SmoothStep(0f, 1f, e / 0.5f));
+                yield return null;
+            }
+            doorT.position = doorClosed;
+        }
         if (sirenSource != null) sirenSource.Stop();
     }
 
