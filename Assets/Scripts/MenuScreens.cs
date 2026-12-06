@@ -517,6 +517,20 @@ public class MenuScreens : MonoBehaviour
             fadeTarget = 0f;
         }
         lastState = gm.State;
+
+        // Online "play again": stay black while the house reloads, until the host starts the new match.
+        if (NetSession.Restarting && gm.State == GameManager.GameState.Menu)
+        {
+            restartHold += dt;
+            fadeAlpha = 1f;
+            fadeTarget = 1f;
+            if (restartHold > 15f) NetSession.Restarting = false; // the host never started: show the lobby
+        }
+        else if (restartHold > 0f)
+        {
+            restartHold = 0f;
+            fadeTarget = 0f;
+        }
     }
 
     void UpdateMenu(float t, float dt)
@@ -558,6 +572,7 @@ public class MenuScreens : MonoBehaviour
     }
 
     GameManager.GameState lastState;
+    float restartHold;
     bool howOpen;
     void ShowHow(bool on) { howOpen = on; AudioManager.Play(AudioManager.Sfx.Tick); }
 
@@ -605,7 +620,7 @@ public class MenuScreens : MonoBehaviour
             bool host = Net.IsServer;
             overButtons[0].label.text = versus && !host ? "WAITING..." : "PLAY AGAIN";
             overButtons[1].label.text = versus ? "LEAVE" : "MAIN MENU";
-            overHint.text = !versus ? "R = play again" : host ? "PLAY AGAIN takes everyone back to the lobby" : "The host can start a new game";
+            overHint.text = !versus ? "R = play again" : host ? "PLAY AGAIN starts a new match with everyone still here" : "The host can start a new match";
         }
         overTime += dt;
 

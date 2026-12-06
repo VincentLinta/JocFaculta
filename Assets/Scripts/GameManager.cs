@@ -321,6 +321,7 @@ public class GameManager : MonoBehaviour
     /// <summary>Other players: the host started the match.</summary>
     public void OnClientMatchStart(int players)
     {
+        NetSession.Restarting = false;
         MatchPlayers = players;
         Winner = ulong.MaxValue;
         NewRecord = false;
@@ -338,6 +339,7 @@ public class GameManager : MonoBehaviour
             if (State == GameState.Lost && !IsVersus && kb.rKey.wasPressedThisFrame) PlayAgain();
         }
 
+        if (IsPlaying && NetSession.Restarting && Net.IsServer) NetSession.Restarting = false;
         if (!Net.IsServer) return; // the rules run on the host
         if (IsPlaying && IsVersus && !roundEnding && !FightBackActive) CheckMatchEnd();
 

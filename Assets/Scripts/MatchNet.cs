@@ -101,6 +101,13 @@ public class MatchNet : NetworkBehaviour
         if (PlayerController.Instance != null) PlayerController.Instance.ResetForRound();
     }
 
+    /// <summary>Play again: the screen stays black through the reload, straight into the new match.</summary>
+    [Rpc(SendTo.NotServer)]
+    public void RestartRpc()
+    {
+        NetSession.Restarting = true;
+    }
+
     /// <summary>The police scene plays on the other players too (the host runs his own).</summary>
     [Rpc(SendTo.NotServer)]
     public void PoliceRpc()

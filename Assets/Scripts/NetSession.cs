@@ -83,7 +83,7 @@ public class NetSession : MonoBehaviour
         if (req.ClientNetworkId == NetworkManager.ServerClientId) return; // the host himself
         GameManager gm = GameManager.Instance;
         if (Net.NM.ConnectedClientsIds.Count >= MaxPlayers) { res.Approved = false; res.Reason = "The game is full."; }
-        else if (gm != null && gm.State != GameManager.GameState.Menu) { res.Approved = false; res.Reason = "The match has already started."; }
+        else if (gm != null && gm.State == GameManager.GameState.Playing) { res.Approved = false; res.Reason = "The match has already started."; }
     }
 
     static void OnServerStarted()
@@ -216,10 +216,11 @@ public class NetSession : MonoBehaviour
         if (leaving) return;
         if (clearStatus) Status = "";
         await CleanUp();
+        Restarting = false;
         GameManager.SkipMenu = skipMenu;
         Time.timeScale = 1f;
         AudioListener.pause = false;
-        SceneManager.LoadScene(GameScene);
+        if (Application.isPlaying) SceneManager.LoadScene(GameScene); // in the Editor play mode can stop before the leave finishes
     }
 
     static async Task CleanUp()
@@ -244,13 +245,39 @@ public class NetSession : MonoBehaviour
         }
     }
 
-    /// <summary>Host only: reloads the house for everyone (play again). Online the players land in the lobby.</summary>
+    /// <summary>
+    /// True from "play again" until the new match starts: the screen stays black instead of showing the lobby.
+    /// Set on every computer (MatchNet.RestartRpc); kept across the scene reload.
+    /// </summary>
+    public static bool Restarting;
+
+    /// <summary>Host only: reloads the house for everyone and starts a new match with the players still here.</summary>
     public static void ReloadForEveryone()
     {
         if (!Net.Active || !Net.NM.IsServer) return;
         Time.timeScale = 1f;
         AudioListener.pause = false;
+        if (MatchNet.Instance != null) MatchNet.Instance.RestartRpc();
+        Restarting = true;
+        Net.NM.SceneManager.OnLoadEventCompleted -= OnReloaded;
+        Net.NM.SceneManager.OnLoadEventCompleted += OnReloaded;
         Net.NM.SceneManager.LoadScene(GameScene, LoadSceneMode.Single);
+    }
+
+    /// <summary>Host: every player has the new house loaded: the match starts.</summary>
+    static void OnReloaded(string scene, LoadSceneMode mode, System.Collections.Generic.List<ulong> done, System.Collections.Generic.List<ulong> timedOut)
+    {
+        Net.NM.SceneManager.OnLoadEventCompleted -= OnReloaded;
+        if (Instance != null) Instance.StartCoroutine(StartAfterReload());
+    }
+
+    static System.Collections.IEnumerator StartAfterReload()
+    {
+        yield return null; // let the new scene finish its Start (hiding spots claim their tiles, MatchNet spawns)
+        yield return null;
+        GameManager gm = GameManager.Instance;
+        if (gm != null && Net.Active && Net.NM.IsServer) gm.StartGame();
+        if (gm == null || !gm.IsPlaying) Restarting = false;
     }
 
     void OnApplicationQuit()
