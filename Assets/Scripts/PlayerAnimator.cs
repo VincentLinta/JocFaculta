@@ -46,7 +46,7 @@ public class PlayerAnimator : MonoBehaviour
         delta.y = 0f;
         lastPosition = transform.position;
         bool moving = delta.magnitude / dt > 0.5f && player != null && !player.IsHidden;
-        bool dashing = moving && player.IsDashMove;
+        bool dashing = moving && (player.IsOwner ? player.IsDashMove : delta.magnitude / dt > 6.2f); // other players: by their speed
 
         moveBlend = Mathf.MoveTowards(moveBlend, moving ? 1f : 0f, dt * 6f);
         if (moving) phase += dt * strideSpeed * (dashing ? 1.4f : 1f);
