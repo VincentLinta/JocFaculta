@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem.UI;
@@ -5,8 +6,8 @@ using UnityEngine.UI;
 
 /// <summary>
 /// Builds the HUD at runtime: stamina (4 segments), phase timer, Hide button, prompt, danger indicator,
-/// red vignette, hide darkening, the killer's check bar above the spot he is searching,
-/// pause menu, game over and win screens.
+/// red vignette, hide darkening, the killer's check bar above the spot he is searching, the round counter
+/// and the pause menu. The main menu and the game over screen are in MenuScreens.
 /// </summary>
 public class GameUI : MonoBehaviour
 {
@@ -66,12 +67,9 @@ public class GameUI : MonoBehaviour
     int shownPhase = -1;
     float phaseBannerLeft;
     string phaseBannerText = "";
-    Text loseMessage;
-    Text winMessage;
+    Text hideNowText;
     Button hideButton;
     Text hideLabel;
-    GameObject losePanel;
-    GameObject winPanel;
     GameObject pausePanel;
     Text volumeLabel;
     Text hideStatus;
@@ -117,10 +115,15 @@ public class GameUI : MonoBehaviour
         PlayerController player = PlayerController.Instance;
         KillerAI killer = KillerAI.Instance;
         if (gm == null || vignette == null) return;
+        // The HUD only shows while a round is being played (the menu / game over screens cover the rest).
+        bool hudOn = gm.State == GameManager.GameState.Playing;
+        if (hudCanvas != null && hudCanvas.enabled != hudOn) hudCanvas.enabled = hudOn;
+        if (!hudOn) return;
 
         UpdateFightBack(gm);
         UpdateCardChoice(player);
-        bool canAct = gm.CanPlayerAct && player && !player.IsBusy;
+        UpdatePlayers(gm, player);
+        bool canAct = gm.CanPlayerAct && player && !player.IsBusy && player.InHouse;
 
         if (player)
         {
@@ -144,11 +147,14 @@ public class GameUI : MonoBehaviour
             }
             else hideStatus.text = "";
 
-            bool canUse = player.AvailableSpot != null || player.AvailableSearchable != null;
-            hideButton.interactable = canAct && ((player.IsHidden && !player.IsLockedIn) || (!player.IsHidden && canUse));
-            // Brighter HIDE button while a spot is in reach (matches the outline).
+            bool car = CarEscape.CanDeliver(player);
+            bool canUse = car || player.AvailableSpot != null || player.AvailableSearchable != null;
+            hideButton.interactable = canAct && !player.IsEscaping && ((player.IsHidden && !player.IsLockedIn) || (!player.IsHidden && canUse));
+            // Brighter HIDE button while something is in reach (matches the outline).
             hideButton.image.color = canAct && !player.IsHidden && canUse ? HideReadyColor : ButtonColor;
-            hideLabel.text = player.IsHidden ? (player.IsLockedIn ? "HIDDEN" : "EXIT (E)") : (player.AvailableSpot == null && player.AvailableSearchable != null ? "SEARCH (E)" : "HIDE (E)");
+            hideLabel.text = player.IsHidden ? (player.IsLockedIn ? "HIDDEN" : "EXIT (E)")
+                : car ? (CarEscape.WouldComplete(player) ? "DRIVE AWAY (E)" : "LOAD CAR (E)")
+                : (player.AvailableSpot == null && player.AvailableSearchable != null ? "SEARCH (E)" : "HIDE (E)");
         }
 
         keysText.enabled = gm.useKeysAndExits;
@@ -161,7 +167,7 @@ public class GameUI : MonoBehaviour
                 if (kv.Value > 0)
                 {
                     string hex = ColorUtility.ToHtmlStringRGB(CardInfo.Tint(kv.Key));
-                    string key = kv.Key == CardType.Escape && gm.CanUseEscape ? "  [Q]" : (kv.Key == CardType.Decoy || kv.Key == CardType.Girlfriend ? "  [F]" : (kv.Key == CardType.Flashbang ? "  [G]" : (kv.Key == CardType.CarKey || kv.Key == CardType.GarageRemote ? "  [E at the car]" : "")));
+                    string key = kv.Key == CardType.Escape && gm.CanUseEscape ? "  [Q]" : (kv.Key == CardType.Decoy ? "  [F]" : (kv.Key == CardType.Flashbang ? "  [G]" : (kv.Key == CardType.CarKey || kv.Key == CardType.GarageRemote ? "  [E at the car]" : "")));
                     sb.Append("<color=#").Append(hex).Append(">CARD  ").Append(CardInfo.Name(kv.Key)).Append(key).Append("</color>\n");
                 }
             if (CarEscape.KeyDelivered || CarEscape.RemoteDelivered)
@@ -182,7 +188,7 @@ public class GameUI : MonoBehaviour
         if (chasing) dangerText.color = new Color(1f, 0.1f, 0.1f, 0.6f + 0.4f * Mathf.Sin(Time.unscaledTime * 8f));
 
         float alpha = 0f;
-        if (killer && gm.IsPlaying)
+        if (killer && gm.IsPlaying && player != null && player.InHouse)
         {
             alpha = Mathf.Clamp01(1f - killer.DistanceToPlayer / dangerDistance) * maxVignetteAlpha;
             if (chasing) alpha = Mathf.Max(alpha, 0.35f + 0.1f * Mathf.Sin(Time.unscaledTime * 6f));
@@ -197,6 +203,18 @@ public class GameUI : MonoBehaviour
             flashOverlay.color = new Color(1f, 1f, 0.92f, fa * fa);
         }
 
+        // HIDE NOW! in the last seconds of the hiding phase when the player is still out in the open.
+        bool hideNow = gm.InHidingPhase && player != null && !player.IsHidden && !player.IsEnteringSpot
+                       && gm.PhaseTimeLeft <= 5f && !CarEscape.Running;
+        hideNowText.enabled = hideNow;
+        if (hideNow)
+        {
+            float beat = 0.5f + 0.5f * Mathf.Sin(Time.time * 12f);
+            hideNowText.color = new Color(1f, 0.15f + 0.2f * beat, 0.1f, 0.75f + 0.25f * beat);
+            hideNowText.rectTransform.localScale = Vector3.one * (1f + 0.08f * beat);
+            hideNowText.text = "HIDE NOW!  " + Mathf.CeilToInt(gm.PhaseTimeLeft);
+        }
+
         // Menus.
         pausePanel.SetActive(gm.IsPaused);
         AudioManager audio = AudioManager.Instance;
@@ -206,10 +224,6 @@ public class GameUI : MonoBehaviour
             muteLabel.text = audio.Muted ? "UNMUTE" : "MUTE";
         }
         UpdateAllKeysEvent(gm, player);
-        losePanel.SetActive(gm.State == GameManager.GameState.Lost);
-        winPanel.SetActive(gm.State == GameManager.GameState.Won);
-        loseMessage.text = gm.EndMessage;
-        winMessage.text = gm.EndMessage;
     }
 
     // ------------------------------------------------------------------ phases + check bar
@@ -223,37 +237,46 @@ public class GameUI : MonoBehaviour
         int secs = Mathf.CeilToInt(gm.PhaseTimeLeft);
 
         phaseText.enabled = gm.IsPlaying;
-        phaseText.text = hiding ? $"HIDE  {secs}s" : $"SURVIVE  {secs}s";
+        string round = "<size=30>ROUND " + gm.Round + "</size>   ";
+        phaseText.text = round + (hiding ? "HIDE  " : "SURVIVE  ") + secs + "s";
         if (hiding) phaseText.color = secs <= 10 ? new Color(1f, 0.35f, 0.25f) : new Color(0.6f, 0.95f, 0.7f);
         else phaseText.color = new Color(1f, 0.3f, 0.25f);
         if (gm.PoliceArriving)
         {
-            phaseText.text = "POLICE ARRIVED";
+            phaseText.text = round + "POLICE";
             phaseText.color = new Color(0.45f, 0.7f, 1f);
         }
 
-        // Big announcement for 3 seconds whenever the phase changes (also at the start of the game).
-        if ((int)gm.CurrentPhase != shownPhase)
+        // Big announcement for 3 seconds whenever the phase or the round changes (also at the start of the game).
+        int phaseKey = gm.Round * 2 + (int)gm.CurrentPhase;
+        if (phaseKey != shownPhase)
         {
-            shownPhase = (int)gm.CurrentPhase;
+            shownPhase = phaseKey;
             phaseBannerLeft = 3f;
-            phaseBannerText = hiding ? "FIND A HIDING SPOT" : "THE CLOWN IS HERE";
+            phaseBannerText = hiding ? "ROUND " + gm.Round + "  -  FIND A HIDING SPOT" : "THE CLOWN IS HERE";
         }
-        if (gm.PoliceArriving && !policeBannerShown)
+        bool cleared = gm.PoliceArriving || gm.RoundCleared;
+        if (cleared && !policeBannerShown)
         {
             policeBannerShown = true;
             phaseBannerLeft = 3f;
-            phaseBannerText = "THE POLICE ARE HERE";
+            phaseBannerText = "ROUND " + gm.Round + " SURVIVED";
         }
+        if (!cleared) policeBannerShown = false;
         phaseBannerLeft = Mathf.Max(0f, phaseBannerLeft - Time.deltaTime);
         float a = phaseBannerLeft <= 0f || !gm.IsPlaying ? 0f : Mathf.Min(1f, (3f - phaseBannerLeft) / 0.4f, phaseBannerLeft / 0.8f);
         phaseBanner.enabled = a > 0f;
         phaseBanner.text = phaseBannerText;
-        phaseBanner.color = gm.PoliceArriving ? new Color(0.45f, 0.7f, 1f, a)
+        phaseBanner.color = cleared ? new Color(0.45f, 0.7f, 1f, a)
             : hiding ? new Color(0.6f, 0.95f, 0.7f, a) : new Color(1f, 0.25f, 0.2f, a);
 
         checkedText.enabled = gm.IsPlaying && !hiding && !gm.PoliceArriving;
         checkedText.text = $"SPOTS CHECKED {HidingSpot.CountChecked()}/{HidingSpot.All.Count}";
+        if (hiding && gm.IsPlaying)
+        {
+            checkedText.enabled = true;
+            checkedText.text = "FREE SPOTS " + HidingSpot.CountUsable() + "/" + HidingSpot.All.Count;
+        }
 
         // The killer's progress bar, drawn above the hiding spot he is checking.
         HidingSpot spot = killer != null && gm.IsPlaying ? killer.CheckingSpot : null;
@@ -286,8 +309,12 @@ public class GameUI : MonoBehaviour
     /// </summary>
     void UpdateAllKeysEvent(GameManager gm, PlayerController player)
     {
-        if (!gm.useKeysAndExits && !gm.EscapeArmed) return; // neither keys nor an Escape card in play
-        bool escape = gm.EscapeArmed && gm.IsPlaying;
+        bool escape = gm.EscapeShown; // the open door is marked only while the Escape card can still be used
+        if (!gm.useKeysAndExits && !escape)
+        {
+            foreach (ExitHint h in exitHints) { h.arrow.gameObject.SetActive(false); h.label.enabled = false; }
+            return;
+        }
         if (escape && exitHints.Count == 0) BuildExitHints();
         if (gm.useKeysAndExits && !allKeysShown && gm.IsPlaying && gm.Keys >= gm.keysRequired)
         {
@@ -419,7 +446,7 @@ public class GameUI : MonoBehaviour
     {
         if (!gm.IsPlaying || player == null || !canAct) return "";
         if (gm.EscapeActive) return "Running to the exit!";
-        if (gm.EscapeArmed && player.IsHidden) return "Press Q to leave your hiding spot and run to the open door!";
+        if (gm.EscapeShown && gm.CanUseEscape && player.IsHidden) return "Press Q to leave your hiding spot and run to the open door!";
         bool hiding = gm.CurrentPhase == GameManager.Phase.Hiding;
         if (player.CanFlash) return "Press G to FLASH the clown and run to another hiding spot!";
         if (player.IsHidden && player.CanTriggerDecoy) return "Press F to send the clown to your decoy";
@@ -427,14 +454,17 @@ public class GameUI : MonoBehaviour
         if (CarEscape.CanDeliver(player))
         {
             string what = player.HasCarKey ? "the car key" : "the garage remote";
-            return "Press E to leave " + what + " in the car";
+            return CarEscape.WouldComplete(player)
+                ? "Press E to leave " + what + " in the car and DRIVE AWAY"
+                : "Press E to leave " + what + " in the car (you still need the other one)";
         }
         if (player.AvailableSpot) return player.CardCount(CardType.Decoy) > 0 ? "Press E to hide   |   Press F to place the decoy" : "Press E to hide";
-        bool gf = player.CardCount(CardType.Girlfriend) > 0;
-        if (player.AvailableSearchable) return gf ? "Press E to search   |   Press F to place your girlfriend" : "Press E to search";
-        if (gf) return "Press F to place your girlfriend here (not next to a hiding spot)";
-        if (CarEscape.IsNear(player) && !CarEscape.BothDelivered) return "The car needs the CAR KEY and the GARAGE REMOTE (hidden in the cabinets)";
-        return hiding ? "Click to walk, hold Space to run - find a hiding spot" : "Stay out of his sight - hide!";
+        if (player.AvailableSearchable) return "Press E to search";
+        if (player.BlockedSpot) return "<color=#FF6655>The clown already searched this spot</color>";
+        if (CarEscape.IsNear(player) && !CarEscape.BothDelivered) return hiding
+            ? "The car needs the CAR KEY and the GARAGE REMOTE (hidden in the cabinets)"
+            : "Too late for the car - it only works before the clown comes";
+        return hiding ? "<color=#66FF77>Green</color> = hide   <color=#4499FF>Blue</color> = search   <color=#FF4433>Red</color> = already searched" : "Stay out of his sight - hide!";
     }
 
     // ------------------------------------------------------------------ building
@@ -488,7 +518,7 @@ public class GameUI : MonoBehaviour
         Place(checkedText.rectTransform, new Vector2(0f, 1f), new Vector2(40f, -90f), new Vector2(500f, 34f));
         checkedText.enabled = false;
 
-        Text controls = MakeText("Controls", root, "Click: walk | Space/Shift: run | E: hide / search | Q: Escape card | F: place Decoy / Girlfriend (trap) | G: Flashbang | Right mouse + drag: camera | Wheel: zoom", 20, TextAnchor.MiddleCenter);
+        Text controls = MakeText("Controls", root, "Click: walk | Space/Shift: run | E: hide / search | Q: Escape card | F: Decoy | G: Flashbang | Right mouse + drag: camera | Wheel: zoom | Esc: pause", 20, TextAnchor.MiddleCenter);
         Place(controls.rectTransform, new Vector2(0.5f, 0f), new Vector2(0f, 12f), new Vector2(1400f, 28f));
         controls.color = new Color(0.9f, 0.88f, 0.82f, 0.55f);
 
@@ -536,11 +566,68 @@ public class GameUI : MonoBehaviour
         hideButton = MakeButton(root, "HIDE (E)", new Vector2(1f, 0f), new Vector2(-40f, 40f), new Vector2(240f, 70f), out hideLabel,
             () => { if (PlayerController.Instance) PlayerController.Instance.HideOrExit(); });
 
+        hideNowText = MakeText("HideNow", root, "HIDE NOW!", 96, TextAnchor.MiddleCenter);
+        Place(hideNowText.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0f, 120f), new Vector2(1200f, 130f));
+        hideNowText.enabled = false;
+
+        // Online: names over the other players + the spectator line.
+        nameLayer = new GameObject("PlayerNames", typeof(RectTransform)).GetComponent<RectTransform>();
+        nameLayer.SetParent(root, false);
+        Stretch(nameLayer);
+        spectateText = MakeText("Spectate", root, "", 30, TextAnchor.UpperCenter);
+        Place(spectateText.rectTransform, new Vector2(0.5f, 1f), new Vector2(0f, -150f), new Vector2(1400f, 44f));
+        spectateText.supportRichText = true;
+
         BuildFightBack(root);
         BuildCardChoice(root);
         pausePanel = MakePausePanel(root);
-        losePanel = MakeEndPanel(root, "GameOver", "YOU DIED", new Color(0.85f, 0.1f, 0.1f), "Retry", out loseMessage);
-        winPanel = MakeEndPanel(root, "Win", "YOU SURVIVED", new Color(0.3f, 0.9f, 0.4f), "Play Again", out winMessage);
+    }
+
+    // ------------------------------------------------------------------ online: names + spectating
+
+    RectTransform nameLayer;
+    readonly List<Text> nameLabels = new List<Text>();
+    Text spectateText;
+
+    /// <summary>A name tag over every other player you can see, and what you watch once you are out.</summary>
+    void UpdatePlayers(GameManager gm, PlayerController me)
+    {
+        Camera cam = Camera.main;
+        int used = 0;
+        if (cam != null && nameLayer != null && gm.IsVersus)
+            foreach (PlayerController p in PlayerController.All)
+            {
+                if (p == null || p == me || !p.Alive || !p.InHouse || p.IsHidden) continue;
+                Vector3 sp = cam.WorldToScreenPoint(p.transform.position + Vector3.up * 2.4f);
+                if (sp.z <= 0f) continue;
+                if (used == nameLabels.Count)
+                {
+                    Text t = MakeText("Name", nameLayer, "", 22, TextAnchor.MiddleCenter);
+                    t.rectTransform.anchorMin = t.rectTransform.anchorMax = Vector2.zero;
+                    t.rectTransform.sizeDelta = new Vector2(240f, 30f);
+                    nameLabels.Add(t);
+                }
+                Text label = nameLabels[used++];
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(nameLayer, sp, null, out Vector2 local);
+                label.rectTransform.anchoredPosition = local + nameLayer.rect.size * 0.5f;
+                label.text = p.DisplayName;
+                label.color = p.SlotColor;
+                label.enabled = true;
+            }
+        for (int i = used; i < nameLabels.Count; i++) nameLabels[i].enabled = false;
+
+        string line = "";
+        if (me != null && gm.IsVersus && !me.Alive)
+        {
+            CameraFollow camF = CameraFollow.Instance;
+            PlayerController w = camF != null ? camF.Watched : null;
+            string who = w != null ? "<color=#" + ColorUtility.ToHtmlStringRGB(w.SlotColor) + ">" + w.DisplayName + "</color>" : "THE CLOWN";
+            line = "<color=#FF5544>YOU WERE CAUGHT</color>   watching " + who + "   <size=22>(TAB / click to switch)</size>";
+        }
+        else if (me != null && me.Alive && !me.InHouse && gm.IsVersus)
+            line = "<color=#77BBFF>YOU GOT AWAY THIS ROUND</color>   <size=22>waiting for the others...</size>";
+        spectateText.text = line;
+        spectateText.enabled = line.Length > 0;
     }
 
     void BuildFightBack(RectTransform root)
@@ -708,7 +795,7 @@ public class GameUI : MonoBehaviour
     {
         float alpha = Mathf.Clamp01(appear * 3f);
         float rot = 0f;
-        bool interactive = player.ChoiceCanPick;
+        bool interactive = player.ChoiceCanPick && !(GameManager.Instance != null && GameManager.Instance.IsPaused);
 
         // Hover (mouse over the card) lifts it a little.
         var mouse = UnityEngine.InputSystem.Mouse.current;
@@ -788,13 +875,16 @@ public class GameUI : MonoBehaviour
         fbCoinRT.localScale = new Vector3(Mathf.Max(0.05f, Mathf.Abs(c)), 1f + 0.12f * Mathf.Sin(Mathf.PI * t), 1f);
 
         bool youSide = c >= 0f;
-        fbFace.text = youSide ? "YOU" : "CLOWN";
+        PlayerController fighter = PlayerController.Find(gm.FightBackWho);
+        bool mine = !gm.IsVersus || gm.FightBackWho == Net.LocalId || fighter == null;
+        fbFace.text = youSide ? (mine ? "YOU" : fighter.DisplayName.ToUpper()) : "CLOWN";
         fbCoin.color = youSide ? new Color(0.95f, 0.78f, 0.2f) : new Color(0.85f, 0.35f, 0.3f);
 
         if (gm.FightBackRevealed)
         {
             bool won = gm.FightBackWon;
-            fbResult.text = won ? "YOU BEAT THE CLOWN!" : "THE CLOWN WINS...";
+            fbResult.text = mine ? (won ? "YOU BEAT THE CLOWN!" : "THE CLOWN WINS...")
+                                 : (won ? fighter.DisplayName.ToUpper() + " BEAT THE CLOWN!" : "THE CLOWN GOT " + fighter.DisplayName.ToUpper() + "...");
             fbResult.color = won ? new Color(0.4f, 1f, 0.5f) : new Color(1f, 0.35f, 0.3f);
             float pulse = 1f + 0.06f * Mathf.Sin(Time.unscaledTime * 10f);
             fbResult.rectTransform.localScale = new Vector3(pulse, pulse, 1f);
@@ -823,35 +913,12 @@ public class GameUI : MonoBehaviour
         MakeButton(panel.rectTransform, "Resume", new Vector2(0.5f, 0.5f), new Vector2(0f, 40f), new Vector2(360f, 80f), out _,
             () => { if (GameManager.Instance) GameManager.Instance.SetPaused(false); });
         MakeButton(panel.rectTransform, "Restart", new Vector2(0.5f, 0.5f), new Vector2(0f, -60f), new Vector2(360f, 80f), out _,
-            () => { if (GameManager.Instance) GameManager.Instance.Restart(); });
-        MakeButton(panel.rectTransform, "Quit", new Vector2(0.5f, 0.5f), new Vector2(0f, -160f), new Vector2(360f, 80f), out _,
-            () => { if (GameManager.Instance) GameManager.Instance.Quit(); });
+            () => { if (GameManager.Instance) GameManager.Instance.PlayAgain(); });
+        MakeButton(panel.rectTransform, "Main Menu", new Vector2(0.5f, 0.5f), new Vector2(0f, -160f), new Vector2(360f, 80f), out _,
+            () => { if (GameManager.Instance) GameManager.Instance.BackToMenu(); });
 
         Text hint = MakeText("Hint", panel.rectTransform, "ESC to resume", 22, TextAnchor.MiddleCenter);
         Place(hint.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0f, -240f), new Vector2(400f, 30f));
-
-        panel.gameObject.SetActive(false);
-        return panel.gameObject;
-    }
-
-    GameObject MakeEndPanel(RectTransform root, string name, string title, Color titleColor, string buttonLabel, out Text message)
-    {
-        Image panel = MakeImage(name + "Panel", root, new Color(0f, 0f, 0f, 0.85f));
-        Stretch(panel.rectTransform);
-        panel.raycastTarget = true;
-
-        Text titleText = MakeText("Title", panel.rectTransform, title, 96, TextAnchor.MiddleCenter);
-        Place(titleText.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0f, 130f), new Vector2(1400f, 130f));
-        titleText.color = titleColor;
-
-        message = MakeText("Message", panel.rectTransform, "", 34, TextAnchor.MiddleCenter);
-        Place(message.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0f, 30f), new Vector2(1400f, 50f));
-
-        MakeButton(panel.rectTransform, buttonLabel, new Vector2(0.5f, 0.5f), new Vector2(0f, -90f), new Vector2(340f, 84f), out _,
-            () => { if (GameManager.Instance) GameManager.Instance.Restart(); });
-
-        Text hint = MakeText("Hint", panel.rectTransform, "or press R", 22, TextAnchor.MiddleCenter);
-        Place(hint.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0f, -160f), new Vector2(400f, 30f));
 
         panel.gameObject.SetActive(false);
         return panel.gameObject;
@@ -871,6 +938,12 @@ public class GameUI : MonoBehaviour
 
         labelText = MakeText("Label", image.rectTransform, label, 30, TextAnchor.MiddleCenter);
         Stretch(labelText.rectTransform);
+        // Long labels shrink to fit inside the button instead of spilling out.
+        labelText.rectTransform.offsetMin = new Vector2(10f, 4f);
+        labelText.rectTransform.offsetMax = new Vector2(-10f, -4f);
+        labelText.resizeTextForBestFit = true;
+        labelText.resizeTextMinSize = 14;
+        labelText.resizeTextMaxSize = 30;
         return button;
     }
 
