@@ -5,8 +5,11 @@ using UnityEngine;
 /// <summary>
 /// Escape by car. Two special items are hidden in the cabinets: the CAR KEY and the GARAGE REMOTE.
 /// They are normal cards (they take the card slot): the player carries them to the old car in the garage and presses E to leave them there.
-/// When both are in the car, the player escapes automatically: the garage gate rolls up, the car drives out and the game is won.
+/// Items can only be left in the car during the hiding phase (before the clown arrives), and they stay in the car between rounds.
+/// When both are in, the player drives away: the gate rolls up, the car drives out and the player survives the round.
+/// The car is gone after that (it can be used once per game).
 /// All state is static and cleared when a match starts (SearchableSpawner.Spawn).
+/// Network: the host keeps the delivered items (sent to the others in MatchNet.CarFlags); the getaway plays on every screen.
 /// </summary>
 public static class CarEscape
 {
@@ -15,7 +18,13 @@ public static class CarEscape
     public static bool KeyDelivered { get; private set; }
     public static bool RemoteDelivered { get; private set; }
     public static bool Running { get; private set; }
+    /// <summary>True once the car has driven away (it is gone for the rest of the game).</summary>
+    public static bool Used { get; private set; }
     public static bool BothDelivered => KeyDelivered && RemoteDelivered;
+    /// <summary>The player in the car while it drives away.</summary>
+    public static PlayerController Driver { get; private set; }
+    /// <summary>The car (null once it is gone).</summary>
+    public static Transform CarTransform => GetCar();
 
     static Transform car;
     static Bounds carBounds;
@@ -23,7 +32,9 @@ public static class CarEscape
 
     public static void Reset()
     {
-        KeyDelivered = RemoteDelivered = Running = false;
+        KeyDelivered = RemoteDelivered = Running = Used = false;
+        Driver = null;
+        searchedFind = false;
         outlineParts.Clear();
         outlineOn = false;
         car = null;
@@ -33,10 +44,15 @@ public static class CarEscape
     /// <summary>The car exists (the garage was built by LevelTweaks). Without it the two items are not spawned.</summary>
     public static bool Exists => LevelTweaks.HasGate && GetCar() != null;
 
+    static bool searchedFind;
+
     static Transform GetCar()
     {
+        if (Used) return null;
         if (car == null)
         {
+            if (searchedFind) return null; // looked once, there is no car: do not search every frame
+            searchedFind = true;
             GameObject go = GameObject.Find("OldCar");
             car = go != null ? go.transform : null;
             boundsReady = false;
@@ -71,17 +87,23 @@ public static class CarEscape
     static readonly Color OutlineColor = new Color(1f, 0.92f, 0.2f);
     const float OutlineGrow = 0.07f; // world units
 
-    /// <summary>The car glows yellow while the player stands next to it with the car key or the garage remote.</summary>
+    /// <summary>
+    /// During the hiding phase the car glows yellow while the player carries the car key or the garage remote
+    /// (brighter when he stands next to it).
+    /// </summary>
     public static void UpdateHighlight(PlayerController p)
     {
-        bool on = !Running && CanDeliver(p);
+        GameManager gm = GameManager.Instance;
+        bool carrying = p != null && !p.IsHidden && (p.HasCarKey || p.HasGarageRemote);
+        bool on = !Running && !Used && carrying && gm != null && gm.InHidingPhase && GetCar() != null;
         if (on)
         {
             BuildOutline();
             if (outlineMat != null)
             {
-                float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 5f);
-                Color c = OutlineColor * Mathf.Lerp(0.55f, 1f, pulse);
+                bool near = CanDeliver(p);
+                float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * (near ? 6f : 2.5f));
+                Color c = OutlineColor * Mathf.Lerp(near ? 1.6f : 0.9f, near ? 3f : 1.6f, pulse); // HDR: blooms
                 c.a = 1f;
                 outlineMat.color = c;
                 if (outlineMat.HasProperty("_BaseColor")) outlineMat.SetColor("_BaseColor", c);
@@ -129,103 +151,168 @@ public static class CarEscape
     /// <summary>E at the car while carrying the key and / or the remote.</summary>
     public static bool CanDeliver(PlayerController p)
     {
-        return p != null && !p.IsHidden && (p.HasCarKey || p.HasGarageRemote) && IsNear(p);
+        GameManager gm = GameManager.Instance;
+        return p != null && !p.IsHidden && gm != null && gm.InHidingPhase && (p.HasCarKey || p.HasGarageRemote) && IsNear(p);
     }
 
-    public static void Deliver(PlayerController p)
+    /// <summary>True when the item the player carries is the last one the car needs (E drives away).</summary>
+    public static bool WouldComplete(PlayerController p) =>
+        p != null && ((p.HasCarKey && RemoteDelivered) || (p.HasGarageRemote && KeyDelivered));
+
+    /// <summary>Host: a player left the car key / garage remote in the car (they already gave up the card).</summary>
+    public static void ServerDeliver(PlayerController p, CardType item)
     {
-        string left = "";
-        if (p.TakeItem(CardType.CarKey)) { KeyDelivered = true; left = "CAR KEY"; }
-        else if (p.TakeItem(CardType.GarageRemote)) { RemoteDelivered = true; left = "GARAGE REMOTE"; }
-        if (left.Length == 0) return;
-        AudioManager.Play(AudioManager.Sfx.Key);
+        GameManager gm = GameManager.Instance;
+        if (p == null || Running || Used || gm == null || !gm.InHidingPhase) return;
+        string left;
+        if (item == CardType.CarKey) { KeyDelivered = true; left = "CAR KEY"; }
+        else if (item == CardType.GarageRemote) { RemoteDelivered = true; left = "GARAGE REMOTE"; }
+        else return;
 
         if (BothDelivered)
         {
-            SearchableObject.ShowToast("Car key and garage remote are in the car - get ready to drive out!", CardInfo.Tint(CardType.CarKey), 3f);
-            p.StartCoroutine(Run(p));
+            NetFx.Toast("Car key and garage remote are in the car - get ready to drive out!", CardInfo.Tint(CardType.CarKey), 3f, p);
+            if (MatchNet.Instance != null) MatchNet.Instance.CarRunRpc(p.OwnerClientId);
+            else StartRun(p);
         }
         else
         {
             string missing = KeyDelivered ? "the GARAGE REMOTE" : "the CAR KEY";
-            SearchableObject.ShowToast($"You left the {left} in the car. Find {missing} too.", CardInfo.Tint(CardType.CarKey), 4f);
+            NetFx.Toast($"{p.DisplayName} left the {left} in the car. Find {missing} too.", CardInfo.Tint(CardType.CarKey), 4f);
         }
     }
 
-    /// <summary>The automatic getaway: gate opens, car drives to it, white flash, win.</summary>
+    /// <summary>Every screen: the car drives away with this player in it.</summary>
+    public static void StartRun(PlayerController driver)
+    {
+        GameManager gm = GameManager.Instance;
+        if (gm == null || Running || driver == null) return;
+        gm.StartCoroutine(Run(driver)); // not on the player: his coroutines stop when the next round starts
+    }
+
+    const byte CKey = 1, CRemote = 2, CUsed = 4;
+
+    /// <summary>Host: the delivered items for the other players.</summary>
+    public static void WriteNet(MatchNet net)
+    {
+        byte f = (byte)((KeyDelivered ? CKey : 0) | (RemoteDelivered ? CRemote : 0) | (Used ? CUsed : 0));
+        if (net.CarFlags.Value != f) net.CarFlags.Value = f;
+    }
+
+    /// <summary>Other players: the delivered items from the host.</summary>
+    public static void ReadNet(MatchNet net)
+    {
+        byte f = net.CarFlags.Value;
+        KeyDelivered = (f & CKey) != 0;
+        RemoteDelivered = (f & CRemote) != 0;
+        if ((f & CUsed) != 0) Used = true;
+    }
+
+    /// <summary>
+    /// The getaway: the garage door rides up its tracks (beacon flashing), the engine starts (headlights, exhaust, the car
+    /// shakes), then the car drives out through the opening and down the driveway. The round is won while it drives off.
+    /// </summary>
     static IEnumerator Run(PlayerController p)
     {
         Running = true;
+        Driver = p;
         Transform c = GetCar();
         GameManager gm = GameManager.Instance;
-        if (c == null || gm == null) { Running = false; yield break; }
+        if (c == null || gm == null) { Running = false; Driver = null; yield break; }
 
-        // The player is in the car: invisible, glued to it, cannot be caught while it drives off.
-        p.BeginCarEscape(c);
-        if (KillerAI.Instance != null) KillerAI.Instance.Stun(60f);
-
-        // --- gate: slats roll up into the header, daylight shows behind ---
-        Transform gate = GameObject.Find("GarageGate") != null ? GameObject.Find("GarageGate").transform : null;
-        Transform[] slats = new Transform[5];
-        float[] y0 = new float[5], h0 = new float[5];
-        float headerY = 2.3f;
-        if (gate != null)
+        // The player is in the car (invisible, no input); next round they come back in next to the garage.
+        // The clown has not arrived yet (hiding phase only).
+        Vector3 start0 = c.position;
+        if (p == PlayerController.Instance)
         {
-            for (int i = 0; i < slats.Length; i++)
-            {
-                slats[i] = gate.Find("Slat" + i);
-                if (slats[i] != null) { y0[i] = slats[i].position.y; h0[i] = slats[i].localScale.y; }
-            }
-            Transform outside = gate.Find("Outside");
-            if (outside != null) outside.gameObject.SetActive(true);
-            foreach (string n in new[] { "Handle", "Stripe", "DaylightGap" })
-            {
-                Transform t = gate.Find(n);
-                if (t != null) t.gameObject.SetActive(false);
-            }
+            p.BeginCarEscape(start0);
+            if (CameraFollow.Instance != null) CameraFollow.Instance.FocusOn(c, 3.2f);
         }
-        AudioManager.Play(AudioManager.Sfx.Rustle);
+        foreach (GameObject go in outlineParts) if (go) go.SetActive(false);
 
-        const float openTime = 1.6f;
-        for (float t = 0f; t < openTime; t += Time.deltaTime)
+        // --- the door opens ---
+        if (GarageDoor.Instance != null) yield return GarageDoor.Instance.Open();
+
+        // --- engine start: lights on, exhaust, a shake ---
+        var lights = new List<Light>();
+        foreach (Transform t in c.GetComponentsInChildren<Transform>())
         {
-            float k = Mathf.SmoothStep(0f, 1f, t / openTime);
-            for (int i = 0; i < slats.Length; i++)
-            {
-                if (slats[i] == null) continue;
-                Vector3 pos = slats[i].position;
-                pos.y = Mathf.Lerp(y0[i], headerY, k);
-                slats[i].position = pos;
-                Vector3 sc = slats[i].localScale;
-                sc.y = Mathf.Lerp(h0[i], 0.02f, k);
-                slats[i].localScale = sc;
-            }
-            yield return null;
+            if (t.name == "Headlight") lights.Add(AddLight(t, LightType.Spot, new Color(1f, 0.92f, 0.75f), 4.5f, 16f, 50f));
+            else if (t.name == "Taillight") lights.Add(AddLight(t, LightType.Point, new Color(1f, 0.1f, 0.05f), 1.2f, 2.5f, 0f));
         }
-        foreach (Transform s in slats) if (s != null) s.gameObject.SetActive(false);
-
-        // --- the car drives to the gate (engine revving up) ---
-        float frontZ = boundsReady ? carBounds.max.z : c.position.z + 1.9f;
-        float distance = Mathf.Max(0.5f, LevelTweaks.GateCenter.z - 0.35f - frontZ);
-        Vector3 start = c.position;
-        const float driveTime = 1.6f;
-        bool flashed = false;
+        Transform exhaust = null;
+        foreach (Transform t in c.GetComponentsInChildren<Transform>()) if (t.name == "Exhaust") exhaust = t;
+        ParticleSystem smoke = exhaust != null ? VisualUpgrade.MakeSmoke(exhaust) : null;
         AudioManager.PlayAt(AudioManager.Sfx.KillerHonk, c.position);
-        for (float t = 0f; t < driveTime; t += Time.deltaTime)
+
+        Vector3 start = c.position;
+        Quaternion startRot = c.rotation;
+        for (float t = 0f; t < 0.9f; t += Time.deltaTime)
         {
-            float k = (t / driveTime);
-            k = k * k; // accelerates
-            c.position = start + Vector3.forward * (distance * k);
-            if (!flashed && t > driveTime * 0.6f)
+            float amp = 0.025f * (1f - t / 0.9f) + 0.008f;
+            c.position = start + new Vector3(0f, Mathf.Abs(Mathf.Sin(t * 55f)) * amp, 0f);
+            c.rotation = startRot * Quaternion.Euler(Mathf.Sin(t * 47f) * 0.8f, 0f, 0f);
+            yield return null;
+        }
+        c.position = start;
+        c.rotation = startRot;
+
+        // --- drive out: accelerate through the opening and down the driveway, wheels spinning ---
+        var wheels = new List<Transform>();
+        foreach (Transform t in c.GetComponentsInChildren<Transform>()) if (t.name == "Wheel") wheels.Add(t);
+        Vector3 dir = c.right; // the car's front is local +X (it faces the gate)
+        dir.y = 0f;
+        dir.Normalize();
+        const float total = 40f, accel = 6f, maxSpeed = 14f;
+        float speed = 0f, dist = 0f, lastSmoke = 0f;
+        bool won = false;
+        while (dist < total)
+        {
+            float dt = Time.deltaTime;
+            speed = Mathf.Min(maxSpeed, speed + accel * dt);
+            dist += speed * dt;
+            c.position = start + dir * dist;
+            // Squat back under acceleration, settling as it reaches speed.
+            float squat = (1f - speed / maxSpeed) * 2.2f;
+            c.rotation = startRot * Quaternion.Euler(0f, 0f, squat);
+            foreach (Transform w in wheels) w.RotateAround(w.position, -c.forward, speed * dt / 0.3f * Mathf.Rad2Deg);
+            if (smoke != null && Time.time - lastSmoke > 0.05f)
             {
-                flashed = true;
-                PlayerController.LastFlashTime = Time.time; // white flash, same as the flashbang
+                lastSmoke = Time.time;
+                smoke.Emit(speed < 6f ? 3 : 1);
+            }
+            // Once it is out in the driveway the round is won (the screen fades while it drives on).
+            if (!won && dist > 12f)
+            {
+                won = true;
+                Used = true;
+                if (Net.IsServer) gm.CarDriverEscaped(p);
             }
             yield return null;
         }
-        c.position = start + Vector3.forward * distance;
-        yield return new WaitForSeconds(0.6f);
-        gm.Win("You escaped in the car! The clown is left behind.");
+
+        // The car is gone for good; the player comes back in on foot next round, next to the garage.
+        Used = true;
+        c.gameObject.SetActive(false);
+        car = null;
         Running = false;
+        Driver = null;
+    }
+
+    static Light AddLight(Transform at, LightType type, Color color, float intensity, float range, float angle)
+    {
+        var go = new GameObject("Light");
+        go.transform.SetParent(at, false);
+        go.transform.localPosition = new Vector3(0.6f, 0f, 0f);
+        go.transform.rotation = Quaternion.LookRotation(at.parent.right * (type == LightType.Spot ? 1f : -1f) + Vector3.down * 0.15f);
+        go.transform.localScale = Vector3.one;
+        Light l = go.AddComponent<Light>();
+        l.type = type;
+        l.color = color;
+        l.intensity = intensity;
+        l.range = range;
+        if (type == LightType.Spot) { l.spotAngle = angle; l.innerSpotAngle = angle * 0.5f; }
+        l.shadows = LightShadows.None;
+        return l;
     }
 }
