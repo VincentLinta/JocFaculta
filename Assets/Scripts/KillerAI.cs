@@ -3,12 +3,14 @@ using UnityEngine;
 
 /// <summary>
 /// Real-time clown killer. He is not in the level during the hiding phase.
-/// When the chase phase starts (BeginHunt) he spawns on a random tile far from the player and visits
-/// EVERY hiding spot once, in random order. At each spot he stands still, raises a hand and a progress bar
-/// fills above the spot (checkTime seconds). When the bar is full: if the player is inside, the player is
+/// When the chase phase starts (BeginHunt) he spawns on a random tile far from the players and visits
+/// EVERY hiding spot once, nearest first. At each spot he stands still, raises a hand and a progress bar
+/// fills above the spot (checkTime seconds). When the bar is full: if a player is inside, that player is
 /// found; otherwise he walks to the next spot. A spot is never checked twice.
-/// Two exceptions: if he sees the player in the open he chases and catches them, and if he sees the player
+/// Two exceptions: if he sees a player in the open he chases and catches them, and if he sees a player
 /// go into a spot he goes straight to that spot.
+/// Network: he only thinks on the host and hunts every player still in the house. The other players get
+/// his position and state through MatchNet and only show him.
 /// </summary>
 public class KillerAI : MonoBehaviour
 {
@@ -39,9 +41,9 @@ public class KillerAI : MonoBehaviour
     public float fortifyMultiplier = 2.5f;
     [Tooltip("Fight Back card: chance (0-1) that the player beats the clown when he finds him.")]
     [Range(0f, 1f)] public float fightBackChance = 0.5f;
-    [Tooltip("Escape card: the clown runs at this many times the player's walk speed.")]
+    [Tooltip("Escape card: the clown runs at this many times the player's WALK speed (2 x 4.5 = 9 m/s).")]
     public float escapeSpeedMultiplier = 2f;
-    [Tooltip("Escape card: he is never slower than the player's RUN speed times this (1.1 = a bit faster than running).")]
+    [Tooltip("In escape mode he runs at least this many times the player's run speed.")]
     public float escapeMinRunFactor = 1.1f;
     [Tooltip("How far the raised hand goes up (degrees).")]
     public float raiseAngle = 105f;
@@ -52,9 +54,9 @@ public class KillerAI : MonoBehaviour
     public float loseSightTime = 3f;
 
     [Header("Random spawn")]
-    [Tooltip("Minimum path distance (tiles) from the player. 0 = anywhere.")]
+    [Tooltip("Minimum path distance (tiles) from the players. 0 = anywhere.")]
     public int minSpawnDistance = 12;
-    [Tooltip("Never spawn in the player's room or in the player's line of sight.")]
+    [Tooltip("Never spawn in a player's room or in a player's line of sight.")]
     public bool spawnSafetyChecks = true;
 
     [Header("Sounds")]
@@ -75,18 +77,20 @@ public class KillerAI : MonoBehaviour
     public bool IsHunting => hunting;
     /// <summary>The tile he stands on (-999 before he spawns).</summary>
     public Vector2Int Tile => hunting && grid != null ? grid.WorldToTile(transform.position) : new Vector2Int(-999, -999);
-    /// <summary>Flat distance to the player (999 before he spawns). Used by the UI vignette and the heartbeat.</summary>
-    public float DistanceToPlayer { get; private set; } = 999f;
+    /// <summary>Flat distance to the local player (999 before he spawns). Used by the UI vignette and the heartbeat.</summary>
+    public float DistanceToPlayer => DistanceTo(PlayerController.Instance);
     /// <summary>The spot being checked right now, or null.</summary>
     public HidingSpot CheckingSpot { get; private set; }
     /// <summary>0..1 fill of the check bar.</summary>
     public float CheckProgress { get; private set; }
-    /// <summary>Did he see the player go into the spot? (used by the UI and the music)</summary>
-    public bool LastHideWitnessed { get; private set; }
+    /// <summary>Did he see the local player go into his spot? (used by the UI and the music)</summary>
+    public bool LastHideWitnessed => witnessedClient != ulong.MaxValue && witnessedClient == Net.LocalId;
     public string LastHideReason { get; private set; } = "none";
 
     GridManager grid;
-    PlayerController player;
+    PlayerController chaseTarget;  // the player he is chasing (he saw them in the open)
+    PlayerController escapeTarget; // the player running for the escape door
+    ulong witnessedClient = ulong.MaxValue;
     Renderer[] renderers;
     Light[] lights;
     Transform armPivot;
@@ -97,25 +101,25 @@ public class KillerAI : MonoBehaviour
     bool hunting;
     // Spots still to be checked. He always walks to one of the NEAREST ones (see GoToNextSpot).
     readonly List<HidingSpot> queue = new List<HidingSpot>();
-    // Urgent spots (a decoy, a spot he saw you enter) that are checked before the nearest ones.
+    // Urgent spots (a decoy, a spot he saw someone enter) that are checked before the nearest ones.
     readonly List<HidingSpot> priority = new List<HidingSpot>();
     [Tooltip("He picks his next spot at random among this many of the nearest unchecked spots, so he does not skip past hiding places.")]
     public int nearestPool = 3;
     HidingSpot targetSpot;
-    HidingSpot lureSpot;    // a Decoy card was placed here: he goes there first (even if checked before)
+    HidingSpot lureSpot;    // a Decoy card was placed here: he goes there first
     HidingSpot pendingLure; // decoy placed before he spawned
     float stunTimer;
     GameObject stunStars;
-    /// <summary>True while a Girlfriend has stunned him.</summary>
+    /// <summary>True while he is stunned (flashbang).</summary>
     public bool IsStunned => stunTimer > 0f;
     HidingSpot witnessedSpot;
     List<Vector2Int> path;
     int pathIndex;
     float checkTimer;
     float currentCheckTime;
-    /// <summary>True while he searches the player's spot and a Fortify card slows him down.</summary>
+    /// <summary>True while he searches a player's spot and a Fortify card slows him down.</summary>
     public bool CheckFortified { get; private set; }
-    /// <summary>True after an Escape card was used: he always knows where the player is and rushes him.</summary>
+    /// <summary>True after an Escape card was used: he always knows where the runner is and rushes them.</summary>
     public bool EscapeMode { get; private set; }
     float searchSoundTimer;
     float chaseLoseTimer;
@@ -130,10 +134,6 @@ public class KillerAI : MonoBehaviour
     void Start()
     {
         grid = GridManager.Instance;
-        player = PlayerController.Instance;
-
-        // New random result every game start / Restart (seeded from the clock).
-        Random.InitState(unchecked((int)System.DateTime.Now.Ticks));
 
         renderers = GetComponentsInChildren<Renderer>(true);
         lights = GetComponentsInChildren<Light>(true);
@@ -147,28 +147,36 @@ public class KillerAI : MonoBehaviour
         // Not in the level until the chase phase starts: invisible and parked under the map.
         SetVisible(false);
         transform.position = new Vector3(0f, -100f, 0f);
+        netPos = transform.position;
+    }
+
+    /// <summary>Flat distance to a player (999 before he spawns).</summary>
+    public float DistanceTo(PlayerController p)
+    {
+        if (!hunting || p == null) return 999f;
+        Vector3 flat = p.transform.position - transform.position;
+        flat.y = 0f;
+        return flat.magnitude;
+    }
+
+    /// <summary>The players he can still find: alive and in the house.</summary>
+    static IEnumerable<PlayerController> Targets
+    {
+        get { foreach (PlayerController p in PlayerController.All) if (p != null && p.InHouse) yield return p; }
     }
 
     void Update()
     {
-        if (player == null) return;
+        if (Net.IsClientOnly) { ClientUpdate(); return; }
         if (GameManager.Instance != null && GameManager.Instance.FightBackActive) return; // he waits for the coin
-        if (!hunting)
-        {
-            DistanceToPlayer = 999f;
-            return;
-        }
-
-        Vector3 flat = player.transform.position - transform.position;
-        flat.y = 0f;
-        DistanceToPlayer = flat.magnitude;
+        if (!hunting) return;
 
         GameManager gm = GameManager.Instance;
-        if (gm == null || !gm.IsPlaying || gm.IsPaused) return;
+        if (gm == null || !gm.IsPlaying || gm.SimPaused) return;
         if (gm.PoliceArriving) return; // the police are here: he does nothing
         float dt = Time.deltaTime;
 
-        // Stunned by the Girlfriend: he stands still (and cannot catch anyone).
+        // Stunned (flashbang): he stands still (and cannot catch anyone).
         if (stunTimer > 0f)
         {
             stunTimer -= dt;
@@ -186,9 +194,16 @@ public class KillerAI : MonoBehaviour
             return;
         }
 
-        // Seeing the player in the open always starts a chase.
-        bool sees = CanSeePlayer();
-        if (sees && CurrentState != State.Chase) EnterChase();
+        // Seeing a player in the open always starts a chase (he keeps his current target while he sees it).
+        bool sees;
+        if (CurrentState == State.Chase && chaseTarget != null && CanSee(chaseTarget)) sees = true;
+        else
+        {
+            PlayerController seen = SeenPlayer();
+            sees = seen != null;
+            if (seen != null && CurrentState != State.Chase) EnterChase(seen);
+            else if (seen != null) chaseTarget = seen;
+        }
 
         switch (CurrentState)
         {
@@ -206,46 +221,65 @@ public class KillerAI : MonoBehaviour
     /// <summary>The police arrived: the clown runs away (he leaves the level, like before the hunt).</summary>
     public void FleeFromPolice()
     {
-        if (!hunting) return;
+        ResetForRound();
+    }
+
+    /// <summary>
+    /// He leaves the level and forgets this round (end of a round). Checked spots stay checked:
+    /// next round he only searches the spots that are left.
+    /// </summary>
+    public void ResetForRound()
+    {
         hunting = false;
         EscapeMode = false;
+        chaseTarget = null;
+        escapeTarget = null;
         targetSpot = null;
         CheckingSpot = null;
         CheckProgress = 0f;
         CheckFortified = false;
         CurrentState = State.Waiting;
-        DistanceToPlayer = 999f;
+        queue.Clear();
+        priority.Clear();
+        witnessedSpot = null;
+        lureSpot = null;
+        pendingLure = null;
+        path = null;
+        witnessedClient = ulong.MaxValue;
+        EndStun();
         SetVisible(false);
         transform.position = new Vector3(0f, -100f, 0f);
     }
 
-    // ------------------------------------------------------------------ catching the player
+    // ------------------------------------------------------------------ catching a player
 
     /// <summary>
-    /// The clown has found the player. With a Fight Back card the player gets a coin flip
-    /// (fightBackChance): win the fight and win the game, or lose it and lose the game.
+    /// The clown has found a player. With a Fight Back card the player gets a coin flip
+    /// (fightBackChance): win and the clown runs away, lose and the player is out.
     /// </summary>
-    void CatchPlayer(string message)
+    void CatchPlayer(PlayerController p, string message)
     {
         GameManager gm = GameManager.Instance;
-        if (gm == null || !gm.IsPlaying || gm.FightBackActive) return;
-        if (player != null && player.TryUseCard(CardType.FightBack))
+        if (gm == null || !gm.IsPlaying || gm.FightBackActive || p == null || !p.Alive) return;
+        if (p.NetCard == CardType.FightBack)
         {
+            p.ConsumeCardRpc((byte)CardType.FightBack);
             bool won = Random.value < fightBackChance;
-            Debug.Log($"[FightBack] Fight back used: {(won ? "WON" : "LOST")}");
-            gm.StartFightBack(won, "You fought back and beat the clown!", "You fought back... but the clown won.");
+            Debug.Log($"[FightBack] {p.DisplayName} fights back: {(won ? "WON" : "LOST")}");
+            gm.StartFightBack(p, won, "You fought back and beat the clown! He ran away.", "You fought back... but the clown won.");
             return;
         }
-        gm.Lose(message);
+        gm.PlayerCaught(p, message);
     }
 
     // ------------------------------------------------------------------ escape card
 
-    /// <summary>Called when the player uses an Escape card: drop everything and run at the player.</summary>
-    public void BeginEscapeChase()
+    /// <summary>Called when a player uses an Escape card: drop everything and run at that player.</summary>
+    public void BeginEscapeChase(PlayerController runner)
     {
-        if (!hunting || EscapeMode) return;
+        if (!hunting || EscapeMode || runner == null) return;
         EscapeMode = true;
+        escapeTarget = runner;
         targetSpot = null;
         CheckingSpot = null;
         CheckProgress = 0f;
@@ -253,13 +287,25 @@ public class KillerAI : MonoBehaviour
         CurrentState = State.Chase;
         repathTimer = 0f;
         path = null;
-        AudioManager.Play(AudioManager.Sfx.DangerSting);
-        AudioManager.PlayAt(AudioManager.Sfx.KillerHonk, transform.position);
+        NetFx.Play(AudioManager.Sfx.DangerSting);
+        NetFx.PlayAt(AudioManager.Sfx.KillerHonk, transform.position);
+    }
+
+    /// <summary>The runner got out (or was caught): back to checking spots for the others.</summary>
+    public void EndEscapeChase()
+    {
+        if (!EscapeMode) return;
+        EscapeMode = false;
+        escapeTarget = null;
+        path = null;
+        if (hunting) GoToNextSpot();
     }
 
     void UpdateEscapeChase(float dt)
     {
-        float speed = Mathf.Max(player.walkSpeed * escapeSpeedMultiplier, player.runSpeed * escapeMinRunFactor);
+        PlayerController player = escapeTarget;
+        if (player == null || !player.InHouse) { EndEscapeChase(); return; }
+        float speed = Mathf.Max(player.walkSpeed * escapeSpeedMultiplier, player.runSpeed * escapeMinRunFactor); // 9 m/s with the default speeds
         repathTimer -= dt;
         if (repathTimer <= 0f || path == null)
         {
@@ -271,30 +317,64 @@ public class KillerAI : MonoBehaviour
 
         Vector3 flat = player.transform.position - transform.position;
         flat.y = 0f;
-        if (!player.IsHidden && flat.magnitude < catchDistance)
+        // Close AND nothing in between: never through a wall (same tile, or a clear line between the two tiles).
+        bool reach = CurrentTile == player.Tile || grid.LineOfSight(CurrentTile, player.Tile);
+        if (!player.IsHidden && flat.magnitude < catchDistance && reach)
         {
             FaceTowards(player.transform.position);
-            CatchPlayer("The clown caught you.");
+            CatchPlayer(player, "The clown caught you.");
+            if (!player.Alive) EndEscapeChase();
         }
     }
 
     // ------------------------------------------------------------------ hunt start
 
-    /// <summary>Called by the GameManager when the chase phase starts.</summary>
-    public void BeginHunt()
+    /// <summary>
+    /// Called by the GameManager when the chase phase starts. exposed = players who are not hidden:
+    /// the clown appears right next to the first one and catches them on the spot, then searches for the rest.
+    /// </summary>
+    public void BeginHunt(List<PlayerController> exposed)
     {
-        if (hunting || grid == null || player == null) return;
+        if (hunting || grid == null) return;
+        var starts = new List<Vector2Int>();
+        foreach (PlayerController p in Targets) starts.Add(p.Tile);
+        if (starts.Count == 0) return;
         hunting = true;
+        EndStun();
 
-        Vector2Int spawn = PickSpawnTile(player.Tile);
+        if (exposed != null && exposed.Count > 0)
+        {
+            PlayerController first = exposed[0];
+            Vector2Int at = first.Tile;
+            foreach (Vector2Int d in new[] { Vector2Int.up, Vector2Int.right, Vector2Int.down, Vector2Int.left })
+                if (grid.CanStep(first.Tile, first.Tile + d)) { at = first.Tile + d; break; }
+            transform.position = grid.TileCenter(at);
+            SetVisible(true);
+            FaceTowards(first.transform.position);
+            NetFx.Play(AudioManager.Sfx.KillerSpawn);
+            NetFx.PlayAt(AudioManager.Sfx.KillerHonk, transform.position);
+            PrepareSearch();
+            foreach (PlayerController p in exposed) CatchPlayer(p, "You were not hidden when the clown arrived.");
+            if (hunting && CurrentState == State.Waiting) GoToNextSpot(); // the others are still hiding
+            return;
+        }
+
+        Vector2Int spawn = PickSpawnTile(starts);
         transform.position = grid.TileCenter(spawn);
         transform.rotation = Quaternion.Euler(0f, Random.Range(0, 4) * 90f, 0f);
         SetVisible(true);
+        PrepareSearch();
+        NetFx.Play(AudioManager.Sfx.KillerSpawn);
+        Debug.Log($"[Killer] Spawned on tile {spawn}; {queue.Count} hiding spots to check, nearest first.");
+        GoToNextSpot();
+    }
 
-        // Every hiding spot once. The order is decided on the way: always one of the nearest.
+    /// <summary>Every spot that is still unchecked, once. The order is decided on the way: always one of the nearest.</summary>
+    void PrepareSearch()
+    {
         queue.Clear();
         priority.Clear();
-        foreach (HidingSpot s in HidingSpot.All) if (s.enterPoint != null) queue.Add(s);
+        foreach (HidingSpot s in HidingSpot.All) if (s.enterPoint != null && !s.IsChecked) queue.Add(s);
 
         if (pendingLure != null)
         {
@@ -305,9 +385,6 @@ public class KillerAI : MonoBehaviour
 
         nextHonk = Time.time + Random.Range(honkInterval.x, honkInterval.y);
         nextBreath = Time.time + Random.Range(breathInterval.x, breathInterval.y);
-        AudioManager.Play(AudioManager.Sfx.KillerSpawn);
-        Debug.Log($"[Killer] Spawned on tile {spawn}; {queue.Count} hiding spots to check, nearest first.");
-        GoToNextSpot();
     }
 
     // ------------------------------------------------------------------ search / check
@@ -315,7 +392,7 @@ public class KillerAI : MonoBehaviour
     Vector2Int CurrentTile => grid.WorldToTile(transform.position);
 
     /// <summary>
-    /// Picks the next spot: urgent ones first (decoy, a spot he saw you enter), otherwise one of the
+    /// Picks the next spot: urgent ones first (decoy, a spot he saw someone enter), otherwise one of the
     /// <see cref="nearestPool"/> nearest unchecked spots by walking distance. Spots he cannot reach are dropped.
     /// </summary>
     void GoToNextSpot()
@@ -323,6 +400,7 @@ public class KillerAI : MonoBehaviour
         CheckingSpot = null;
         CheckProgress = 0f;
         targetSpot = null;
+        chaseTarget = null;
         path = null;
         pathIndex = 0;
         CurrentState = State.Search;
@@ -332,7 +410,7 @@ public class KillerAI : MonoBehaviour
         {
             HidingSpot s = priority[0];
             priority.RemoveAt(0);
-            if (s == null || (s.IsChecked && s != witnessedSpot && s != lureSpot)) continue;
+            if (s == null || (s.IsChecked && s != witnessedSpot)) continue; // a decoy on a searched spot does nothing
             List<Vector2Int> p = grid.FindPath(CurrentTile, s.Tile);
             if (p == null) // unreachable
             {
@@ -368,7 +446,14 @@ public class KillerAI : MonoBehaviour
     /// <summary>A spot he had picked but did not reach goes back to the pool of spots still to check.</summary>
     void ReturnToPool(HidingSpot spot)
     {
-        if (spot != null && !queue.Contains(spot)) queue.Add(spot);
+        if (spot == null) return;
+        // A spot he saw someone enter / a decoy stays urgent, so it is not forgotten after an interruption.
+        if (spot == witnessedSpot || spot == lureSpot)
+        {
+            if (!priority.Contains(spot)) priority.Insert(0, spot);
+            return;
+        }
+        if (!queue.Contains(spot)) queue.Add(spot);
     }
 
     void UpdateSearch(float dt)
@@ -385,11 +470,13 @@ public class KillerAI : MonoBehaviour
         CheckProgress = 0f;
         searchSoundTimer = 0f;
 
-        // Fortify card: if the player is hiding right here, spend one card to make the check slower.
+        // Fortify card: if a player is hiding right here, they spend one card to make the check slower.
         currentCheckTime = checkTime;
         CheckFortified = false;
-        if (targetSpot != null && targetSpot.isOccupied && player != null && player.IsHidden && player.TryUseCard(CardType.Fortify))
+        PlayerController inside = targetSpot != null ? targetSpot.Occupant : null;
+        if (inside != null && inside.IsHidden && inside.NetCard == CardType.Fortify)
         {
+            inside.ConsumeCardRpc((byte)CardType.Fortify);
             currentCheckTime = checkTime * fortifyMultiplier;
             CheckFortified = true;
         }
@@ -410,7 +497,7 @@ public class KillerAI : MonoBehaviour
         searchSoundTimer -= dt;
         if (searchSoundTimer <= 0f)
         {
-            AudioManager.PlayAt(AudioManager.Sfx.KillerSearch, transform.position);
+            NetFx.PlayAt(AudioManager.Sfx.KillerSearch, transform.position);
             searchSoundTimer = 0.95f;
         }
 
@@ -428,17 +515,18 @@ public class KillerAI : MonoBehaviour
         CheckProgress = 0f;
         CheckFortified = false;
 
-        if (spot.isOccupied)
+        PlayerController inside = spot.Occupant;
+        if (inside != null)
         {
-            CatchPlayer("The clown found your hiding spot.");
-            return;
+            CatchPlayer(inside, "The clown found your hiding spot.");
+            if (!hunting || (GameManager.Instance != null && GameManager.Instance.FightBackActive)) return;
         }
         GoToNextSpot();
     }
 
-    // ------------------------------------------------------------------ chase (he sees the player in the open)
+    // ------------------------------------------------------------------ chase (he sees a player in the open)
 
-    void EnterChase()
+    void EnterChase(PlayerController target)
     {
         // Remember the spot he was heading to / checking: it still has to be checked later.
         HidingSpot interrupted = CheckingSpot != null ? CheckingSpot : targetSpot;
@@ -447,17 +535,24 @@ public class KillerAI : MonoBehaviour
         CheckingSpot = null;
         CheckProgress = 0f;
 
+        chaseTarget = target;
         CurrentState = State.Chase;
         chaseLoseTimer = loseSightTime;
         repathTimer = 0f;
         path = null;
-        lastSeenTile = player.Tile;
-        AudioManager.Play(AudioManager.Sfx.DangerSting); // spotted!
-        AudioManager.PlayAt(AudioManager.Sfx.KillerHonk, transform.position);
+        lastSeenTile = target.Tile;
+        NetFx.Play(AudioManager.Sfx.DangerSting); // spotted!
+        NetFx.PlayAt(AudioManager.Sfx.KillerHonk, transform.position);
     }
 
     void UpdateChase(float dt, bool sees)
     {
+        PlayerController player = chaseTarget;
+        if (player == null || !player.InHouse)
+        {
+            GoToNextSpot(); // caught / got away: back to checking spots
+            return;
+        }
         if (sees)
         {
             chaseLoseTimer = loseSightTime;
@@ -487,7 +582,7 @@ public class KillerAI : MonoBehaviour
         if (sees && !player.IsHidden && flat.magnitude < catchDistance)
         {
             FaceTowards(player.transform.position);
-            CatchPlayer("The clown caught you.");
+            CatchPlayer(player, "The clown caught you.");
         }
     }
 
@@ -530,7 +625,7 @@ public class KillerAI : MonoBehaviour
         if (stepAccum >= stepStride)
         {
             stepAccum = 0f;
-            AudioManager.PlayAt(AudioManager.Sfx.KillerStep, transform.position);
+            NetFx.PlayAt(AudioManager.Sfx.KillerStep, transform.position);
         }
 
         return pathIndex >= path.Count;
@@ -549,12 +644,12 @@ public class KillerAI : MonoBehaviour
         if (now >= nextHonk)
         {
             nextHonk = now + Random.Range(honkInterval.x, honkInterval.y);
-            if (CurrentState != State.Chase) AudioManager.PlayAt(AudioManager.Sfx.KillerHonk, transform.position);
+            if (CurrentState != State.Chase) NetFx.PlayAt(AudioManager.Sfx.KillerHonk, transform.position);
         }
         if (now >= nextBreath)
         {
             nextBreath = now + Random.Range(breathInterval.x, breathInterval.y);
-            if (DistanceToPlayer < breathDistance) AudioManager.PlayAt(AudioManager.Sfx.KillerBreath, transform.position);
+            if (NearestTargetDistance() < breathDistance) NetFx.PlayAt(AudioManager.Sfx.KillerBreath, transform.position);
         }
     }
 
@@ -598,10 +693,31 @@ public class KillerAI : MonoBehaviour
 
     // ------------------------------------------------------------------ senses / rules
 
-    /// <summary>True if the player is out in the open, inside the vision cone, with a clear line of sight.</summary>
-    public bool CanSeePlayer()
+    float NearestTargetDistance()
     {
-        if (!hunting || player == null || player.IsHidden || grid == null) return false;
+        float best = 999f;
+        foreach (PlayerController p in Targets) best = Mathf.Min(best, DistanceTo(p));
+        return best;
+    }
+
+    /// <summary>The nearest player he can see in the open, or null.</summary>
+    PlayerController SeenPlayer()
+    {
+        PlayerController best = null;
+        float bestDist = float.MaxValue;
+        foreach (PlayerController p in Targets)
+        {
+            if (!CanSee(p)) continue;
+            float d = DistanceTo(p);
+            if (d < bestDist) { bestDist = d; best = p; }
+        }
+        return best;
+    }
+
+    /// <summary>True if the player is out in the open, inside the vision cone, with a clear line of sight.</summary>
+    public bool CanSee(PlayerController player)
+    {
+        if (!hunting || player == null || !player.InHouse || player.IsHidden || grid == null) return false;
 
         Vector3 eye = transform.position + Vector3.up * eyeHeight;
         Vector3 target = grid.TileCenter(player.Tile) + Vector3.up * 1.5f;
@@ -612,21 +728,20 @@ public class KillerAI : MonoBehaviour
         bool veryClose = flat.magnitude < 1.6f * grid.tileSize; // senses you on any touching tile
         if (!veryClose && Vector3.Angle(transform.forward, flat) > viewAngle * 0.5f) return false;
 
-        // Walls and big props block sight.
+        // Walls and big props block sight (other players do not).
         if (Physics.Linecast(eye, target, out RaycastHit hit, obstacleMask, QueryTriggerInteraction.Ignore)
-            && hit.transform != player.transform)
+            && hit.transform.GetComponentInParent<PlayerController>() == null)
             return false;
 
         return true;
     }
 
     /// <summary>
-    /// A Decoy card was placed at this spot: he goes straight there (even if he checked it before),
-    /// then carries on with his normal search.
+    /// A Decoy card was placed at this spot: he goes straight there, then carries on with his normal search.
     /// </summary>
     public void LureTo(HidingSpot spot)
     {
-        if (spot == null || EscapeMode) return;
+        if (spot == null || EscapeMode || spot.IsChecked) return;
         if (!hunting)
         {
             pendingLure = spot; // he heads there first as soon as he spawns
@@ -648,8 +763,18 @@ public class KillerAI : MonoBehaviour
     public void Flash(float seconds)
     {
         if (!hunting) return;
-        if (CurrentState == State.Check) checkTimer = 0f;
+        // He drops the spot he was going to / checking (the player's own spot is marked searched by the player)
+        // and moves on to the next one once the stun ends.
+        if (CurrentState == State.Check || CurrentState == State.Search)
+        {
+            if (CurrentState == State.Search && targetSpot != null && !targetSpot.IsChecked) ReturnToPool(targetSpot);
+            CheckingSpot = null;
+            targetSpot = null;
+            path = null;
+            CurrentState = State.Search;
+        }
         CheckProgress = 0f;
+        CheckFortified = false;
         Stun(seconds);
     }
 
@@ -659,7 +784,7 @@ public class KillerAI : MonoBehaviour
         if (!hunting) return;
         stunTimer = Mathf.Max(stunTimer, seconds);
         if (stunStars == null) BuildStars();
-        AudioManager.PlayAt(AudioManager.Sfx.KillerHonk, transform.position);
+        NetFx.PlayAt(AudioManager.Sfx.KillerHonk, transform.position);
     }
 
     void EndStun()
@@ -667,6 +792,7 @@ public class KillerAI : MonoBehaviour
         stunTimer = 0f;
         if (stunStars != null) Destroy(stunStars);
         stunStars = null;
+        if (hunting && !EscapeMode && CurrentState == State.Search && targetSpot == null) GoToNextSpot();
     }
 
     void BuildStars()
@@ -693,21 +819,21 @@ public class KillerAI : MonoBehaviour
     }
 
     /// <summary>
-    /// Called by the player when they start hiding (fromTile = where they stood).
+    /// Called (on the host) when a player starts hiding (fromTile = where they stood).
     /// If the killer is hunting and saw them go in, he goes straight to that spot, even if it was checked before.
     /// </summary>
-    public void NotifyPlayerHid(HidingSpot spot, Vector2Int fromTile)
+    public void NotifyPlayerHid(HidingSpot spot, Vector2Int fromTile, PlayerController hider)
     {
-        LastHideWitnessed = false;
+        if (hider != null && witnessedClient == hider.OwnerClientId) witnessedClient = ulong.MaxValue;
         LastHideReason = "none";
         if (!hunting || spot == null || grid == null) return;
-        if (stunTimer > 0f) return; // blinded / stunned: he sees nothing
+        if (stunTimer > 0f || EscapeMode) return; // blinded / stunned: he sees nothing; escape mode: he only chases
 
         string reason = WitnessReason(fromTile) ?? WitnessReason(spot.Tile);
-        LastHideWitnessed = reason != null;
         LastHideReason = reason ?? "none";
-        Debug.Log($"Hide witnessed: {LastHideWitnessed.ToString().ToLower()}, reason: {LastHideReason}, killer tile {Tile}, player tile {fromTile} (spot {spot.name} tile {spot.Tile})");
+        Debug.Log($"Hide witnessed: {(reason != null).ToString().ToLower()}, reason: {LastHideReason}, killer tile {Tile}, player tile {fromTile} (spot {spot.name} tile {spot.Tile})");
         if (reason == null) return;
+        if (hider != null) witnessedClient = hider.OwnerClientId;
 
         witnessedSpot = spot;
         queue.Remove(spot);
@@ -719,7 +845,7 @@ public class KillerAI : MonoBehaviour
     }
 
     /// <summary>
-    /// Why the killer notices the player on tile t, or null if he does not:
+    /// Why the killer notices a player on tile t, or null if he does not:
     /// "line of sight" = tile line of sight inside the vision range and cone,
     /// "same room nearby" = same room, within sameRoomTiles (even from behind).
     /// </summary>
@@ -746,14 +872,15 @@ public class KillerAI : MonoBehaviour
 
     /// <summary>
     /// Random free, reachable tile that is not a hiding-spot / exit tile, at least minSpawnDistance path tiles
-    /// from the player, and (if spawnSafetyChecks) not in the player's room and not in the player's line of sight.
+    /// from every player, and (if spawnSafetyChecks) not in a player's room and not in a player's line of sight.
     /// </summary>
-    Vector2Int PickSpawnTile(Vector2Int start)
+    Vector2Int PickSpawnTile(List<Vector2Int> starts)
     {
-        // Path distance (tiles) from the player.
-        var dist = new Dictionary<Vector2Int, int> { { start, 0 } };
+        // Path distance (tiles) from the nearest player.
+        var dist = new Dictionary<Vector2Int, int>();
         var queueTiles = new Queue<Vector2Int>();
-        queueTiles.Enqueue(start);
+        foreach (Vector2Int st in starts)
+            if (!dist.ContainsKey(st)) { dist[st] = 0; queueTiles.Enqueue(st); }
         Vector2Int[] dirs = { Vector2Int.up, Vector2Int.right, Vector2Int.down, Vector2Int.left };
         while (queueTiles.Count > 0)
         {
@@ -767,7 +894,7 @@ public class KillerAI : MonoBehaviour
             }
         }
 
-        var excluded = new HashSet<Vector2Int> { start };
+        var excluded = new HashSet<Vector2Int>(starts);
         foreach (HidingSpot s in HidingSpot.All)
         {
             if (s.enterPoint == null) continue;
@@ -783,7 +910,8 @@ public class KillerAI : MonoBehaviour
                 if (off.magnitude < grid.tileSize * 1.5f) excluded.Add(t);
             }
 
-        int startRoom = grid.RoomOf(start);
+        var startRooms = new HashSet<int>();
+        foreach (Vector2Int st in starts) startRooms.Add(grid.RoomOf(st));
         var safe = new List<Vector2Int>();
         var anyFree = new List<Vector2Int>();
         foreach (var kv in dist)
@@ -791,14 +919,78 @@ public class KillerAI : MonoBehaviour
             if (excluded.Contains(kv.Key)) continue;
             anyFree.Add(kv.Key);
             if (kv.Value < minSpawnDistance) continue;
-            if (spawnSafetyChecks && (grid.RoomOf(kv.Key) == startRoom || grid.LineOfSight(kv.Key, start))) continue;
+            if (spawnSafetyChecks && (startRooms.Contains(grid.RoomOf(kv.Key)) || SeesAny(kv.Key, starts))) continue;
             safe.Add(kv.Key);
         }
 
         List<Vector2Int> pool = safe.Count > 0 ? safe : anyFree;
-        if (pool.Count == 0) return grid.NearestWalkable(start);
+        if (pool.Count == 0) return grid.NearestWalkable(starts[0]);
         Vector2Int pick = pool[Random.Range(0, pool.Count)];
-        Debug.Log($"[Killer] Spawn tile {pick}, path distance {dist[pick]} from the player, safe candidates {safe.Count}");
+        Debug.Log($"[Killer] Spawn tile {pick}, path distance {dist[pick]} from the nearest player, safe candidates {safe.Count}");
         return pick;
+    }
+
+    bool SeesAny(Vector2Int t, List<Vector2Int> starts)
+    {
+        foreach (Vector2Int st in starts) if (grid.LineOfSight(t, st)) return true;
+        return false;
+    }
+
+    // ------------------------------------------------------------------ network mirror
+
+    const byte KHunting = 1, KFortified = 2, KEscape = 4, KStunned = 8;
+    Vector3 netPos;
+    float netYaw;
+
+    /// <summary>Host: his state for the other players.</summary>
+    public void WriteNet(MatchNet net)
+    {
+        if ((net.KillerPos.Value - transform.position).sqrMagnitude > 0.0001f) net.KillerPos.Value = transform.position;
+        float yaw = transform.eulerAngles.y;
+        if (Mathf.Abs(Mathf.DeltaAngle(net.KillerYaw.Value, yaw)) > 0.5f) net.KillerYaw.Value = yaw;
+        byte f = (byte)((hunting ? KHunting : 0) | (CheckFortified ? KFortified : 0) | (EscapeMode ? KEscape : 0) | (stunTimer > 0f ? KStunned : 0));
+        if (net.KillerFlags.Value != f) net.KillerFlags.Value = f;
+        if (net.KillerState.Value != (byte)CurrentState) net.KillerState.Value = (byte)CurrentState;
+        short spot = (short)(CheckingSpot != null ? CheckingSpot.Index : -1);
+        if (net.CheckingSpot.Value != spot) net.CheckingSpot.Value = spot;
+        if (Mathf.Abs(net.CheckProgress.Value - CheckProgress) > 0.02f || (CheckProgress == 0f && net.CheckProgress.Value != 0f))
+            net.CheckProgress.Value = CheckProgress;
+        if (net.Witnessed.Value != witnessedClient) net.Witnessed.Value = witnessedClient;
+    }
+
+    /// <summary>Other players: takes his state from the host.</summary>
+    public void ReadNet(MatchNet net)
+    {
+        byte f = net.KillerFlags.Value;
+        bool wasHunting = hunting;
+        hunting = (f & KHunting) != 0;
+        CheckFortified = (f & KFortified) != 0;
+        EscapeMode = (f & KEscape) != 0;
+        bool stunned = (f & KStunned) != 0;
+        stunTimer = stunned ? 1f : 0f;
+        if (stunned && stunStars == null) BuildStars();
+        else if (!stunned && stunStars != null) { Destroy(stunStars); stunStars = null; }
+        CurrentState = (State)net.KillerState.Value;
+        CheckingSpot = HidingSpot.ByIndex(net.CheckingSpot.Value);
+        CheckProgress = net.CheckProgress.Value;
+        witnessedClient = net.Witnessed.Value;
+        netPos = net.KillerPos.Value;
+        netYaw = net.KillerYaw.Value;
+        if (hunting != wasHunting)
+        {
+            SetVisible(hunting);
+            transform.position = netPos; // appears / leaves: no sliding
+        }
+    }
+
+    /// <summary>Other players: glide to the host's position, animate the arm and the stars.</summary>
+    void ClientUpdate()
+    {
+        float dt = Time.deltaTime;
+        if ((transform.position - netPos).sqrMagnitude > 16f) transform.position = netPos; // big jump: teleport
+        else transform.position = Vector3.Lerp(transform.position, netPos, 1f - Mathf.Exp(-14f * dt));
+        transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.Euler(0f, netYaw, 0f), 1f - Mathf.Exp(-14f * dt));
+        if (stunStars != null) stunStars.transform.Rotate(0f, 420f * dt, 0f, Space.Self);
+        UpdateArm(dt);
     }
 }
