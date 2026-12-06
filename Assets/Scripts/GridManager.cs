@@ -55,12 +55,14 @@ public class GridManager : MonoBehaviour
     void Awake()
     {
         Instance = this;
-        DayLight.Apply(); // night -> day
         PropCleaner.Apply(); // remove props that block a room (must happen before the scan)
         LevelTweaks.Apply(); // loose clutter out, garage gate + car (must happen before the scan)
+        SunsetLighting.Apply(gameObject); // cinematic sunset light + post-processing
         Physics.SyncTransforms();
         ScanTiles();
         BuildVisuals();
+        KenneyFurniture.Apply(); // Kenney models over the primitive furniture (visual only, colliders stay)
+        VisualUpgrade.Apply(gameObject); // textures, normal maps, dust
     }
 
     // ------------------------------------------------------------------ coordinates

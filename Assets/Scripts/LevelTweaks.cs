@@ -40,6 +40,85 @@ public static class LevelTweaks
         BuildGarage();
         OpenBedroomDoorway();
         RemoveVents();
+        Physics.SyncTransforms();
+        PushBedsToWalls();
+    }
+
+    // ------------------------------------------------------------------ 5) beds against the wall
+
+    /// <summary>
+    /// Beds stand with the headboard against a wall (some were built a tile away, one in the middle of a room).
+    /// Hiding-spot beds keep their facing (you get in from the front) and slide back; the torn decor bed first turns
+    /// to face the closest wall. Runs before the grid scan, so the tiles match where the beds end up.
+    /// </summary>
+    static void PushBedsToWalls()
+    {
+        int moved = 0;
+        foreach (Transform t in Object.FindObjectsByType<Transform>(FindObjectsInactive.Exclude))
+        {
+            HidingSpot spot = t.GetComponent<HidingSpot>();
+            bool spotBed = spot != null && spot.spotType == HidingSpot.SpotType.UnderBed;
+            bool decorBed = t.name == "Bed_Torn";
+            if (!spotBed && !decorBed) continue;
+
+            if (decorBed)
+            {
+                // Turn the bed so its headboard (local -Z) faces the closest wall.
+                float best = float.MaxValue;
+                float bestYaw = t.eulerAngles.y;
+                foreach (float yaw in new[] { 0f, 90f, 180f, 270f })
+                {
+                    Vector3 back = Quaternion.Euler(0f, yaw, 0f) * Vector3.back;
+                    float gap = GapBehind(t, back, yaw);
+                    if (gap < best) { best = gap; bestYaw = yaw; }
+                }
+                t.rotation = Quaternion.Euler(0f, bestYaw, 0f);
+                Physics.SyncTransforms();
+            }
+
+            Vector3 dir = -t.forward;
+            dir.y = 0f;
+            dir.Normalize();
+            float g = GapBehind(t, dir, t.eulerAngles.y);
+            if (g < 0.1f || g > 4f) continue;
+            t.position += dir * (g - 0.04f);
+            Physics.SyncTransforms();
+            moved++;
+        }
+        Debug.Log($"[LevelTweaks] Moved {moved} bed(s) against the wall.");
+    }
+
+    /// <summary>
+    /// Free space between the bed's back edge and the first thing behind it (a box sweep as wide as the bed, so a
+    /// nightstand next to the headboard stops it too). yaw = the facing to test (the bed's footprint turns with it).
+    /// </summary>
+    static float GapBehind(Transform bed, Vector3 back, float yaw)
+    {
+        // Footprint in the bed's own frame (width along local X, length along local Z).
+        Quaternion inv = Quaternion.Inverse(Quaternion.Euler(0f, bed.eulerAngles.y, 0f));
+        float halfW = 0f, halfL = 0f;
+        foreach (Renderer r in bed.GetComponentsInChildren<Renderer>())
+        {
+            Bounds b = r.bounds;
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 c = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                Vector3 l = inv * (c - bed.position);
+                halfW = Mathf.Max(halfW, Mathf.Abs(l.x));
+                halfL = Mathf.Max(halfL, Mathf.Abs(l.z));
+            }
+        }
+        if (halfL <= 0f) return float.MaxValue;
+        Quaternion rot = Quaternion.Euler(0f, yaw, 0f);
+        Vector3 center = bed.position + Vector3.up * 0.5f;
+        Vector3 half = new Vector3(halfW * 0.9f, 0.28f, 0.05f);
+        float nearest = float.MaxValue;
+        foreach (RaycastHit h in Physics.BoxCastAll(center, half, back, rot, 8f, ~0, QueryTriggerInteraction.Ignore))
+        {
+            if (h.transform.IsChildOf(bed) || h.distance <= 0f) continue;
+            nearest = Mathf.Min(nearest, h.distance);
+        }
+        return nearest == float.MaxValue ? float.MaxValue : nearest - halfL;
     }
 
     // ------------------------------------------------------------------ 4) vents
@@ -190,6 +269,18 @@ public static class LevelTweaks
         Object.Destroy(b.GetComponent<Collider>()); // decoration only, never blocks the grid
     }
 
+    static void CarPart(string name, Transform car, Vector3 local, Vector3 scale, Material mat)
+    {
+        GameObject b = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        b.name = name;
+        Object.Destroy(b.GetComponent<Collider>());
+        b.transform.SetParent(car, false);
+        b.transform.localPosition = local;
+        b.transform.localRotation = Quaternion.identity;
+        b.transform.localScale = scale;
+        b.GetComponent<Renderer>().sharedMaterial = mat;
+    }
+
     static void BuildGarage()
     {
         GameObject carGO = GameObject.Find("OldCar");
@@ -206,7 +297,7 @@ public static class LevelTweaks
         }
 
         // The wall the gate goes on: the north wall of the wing (inner face).
-        float faceZ = 29.85f;
+        float faceZ = 29.85f, wallZ = 30f;
         GameObject wall = GameObject.Find("Wall_WingNorth");
         if (wall != null)
         {
@@ -216,6 +307,7 @@ public static class LevelTweaks
                 Bounds b = rs[0].bounds;
                 foreach (Renderer r in rs) b.Encapsulate(r.bounds);
                 faceZ = b.center.z - b.extents.z; // south face = inside the wing
+                wallZ = b.center.z;
             }
         }
 
@@ -223,33 +315,22 @@ public static class LevelTweaks
         float gx = car.position.x;
         car.rotation = Quaternion.Euler(0f, -90f, 0f);
 
-        Material metal = Mat(new Color(0.46f, 0.48f, 0.5f), false);
-        Material dark = Mat(new Color(0.13f, 0.13f, 0.15f), false);
-        Material stripe = Mat(new Color(0.9f, 0.72f, 0.1f), false);
-        Material daylight = Mat(new Color(1f, 0.96f, 0.8f), true);
+        // Sectional garage door with tracks, opener, beacon, the opening in the wall and a driveway (GarageDoor).
+        GarageDoor.Build(gx, faceZ, wallZ, 3.8f, 2.3f);
+        float z = faceZ - 0.07f;
 
-        var root = new GameObject("GarageGate").transform;
-        float z = faceZ - 0.07f; // just in front of the wall
-        const float width = 3.8f, height = 2.3f;
-
-        // Frame.
-        Box("PostL", root, new Vector3(gx - width / 2f - 0.12f, height / 2f, z), new Vector3(0.24f, height, 0.2f), dark);
-        Box("PostR", root, new Vector3(gx + width / 2f + 0.12f, height / 2f, z), new Vector3(0.24f, height, 0.2f), dark);
-        Box("Header", root, new Vector3(gx, height + 0.1f, z), new Vector3(width + 0.5f, 0.22f, 0.22f), dark);
-
-        // Roll-up door: stacked slats with thin dark gaps between them.
-        const int slats = 5;
-        float slatH = (height - 0.12f) / slats;
-        for (int i = 0; i < slats; i++)
-            Box("Slat" + i, root, new Vector3(gx, 0.12f + slatH * (i + 0.5f), z + 0.02f), new Vector3(width, slatH - 0.04f, 0.1f), metal);
-        // Daylight behind the slats: only switched on while the car drives out (CarEscape).
-        Box("Outside", root, new Vector3(gx, 0.12f + (height - 0.12f) / 2f, z + 0.06f), new Vector3(width, height - 0.12f, 0.02f), daylight);
-        root.Find("Outside").gameObject.SetActive(false);
-        Box("Handle", root, new Vector3(gx, 0.45f, z - 0.06f), new Vector3(0.5f, 0.07f, 0.06f), dark);
-
-        // Hazard stripe along the bottom and daylight leaking under the door.
-        Box("Stripe", root, new Vector3(gx, 0.1f, z - 0.01f), new Vector3(width, 0.08f, 0.12f), stripe);
-        Box("DaylightGap", root, new Vector3(gx, 0.03f, z + 0.03f), new Vector3(width, 0.06f, 0.06f), daylight);
+        // Head- and taillights on the car (front = local +X). Lights are switched on when it drives away.
+        Material lamp = Mat(new Color(1f, 0.95f, 0.8f), true);
+        Material tail = Mat(new Color(0.7f, 0.05f, 0.04f), true);
+        Material chrome = Mat(new Color(0.75f, 0.76f, 0.78f), false);
+        foreach (float side in new[] { -0.6f, 0.6f })
+        {
+            CarPart("Headlight", car, new Vector3(1.91f, 0.68f, side), new Vector3(0.04f, 0.16f, 0.3f), lamp);
+            CarPart("Taillight", car, new Vector3(-1.91f, 0.7f, side), new Vector3(0.04f, 0.12f, 0.28f), tail);
+        }
+        CarPart("BumperFront", car, new Vector3(1.95f, 0.38f, 0f), new Vector3(0.08f, 0.12f, 1.8f), chrome);
+        CarPart("BumperRear", car, new Vector3(-1.95f, 0.38f, 0f), new Vector3(0.08f, 0.12f, 1.8f), chrome);
+        CarPart("Exhaust", car, new Vector3(-1.98f, 0.25f, -0.55f), new Vector3(0.12f, 0.07f, 0.07f), Mat(new Color(0.15f, 0.15f, 0.15f), false));
 
         GateCenter = new Vector3(gx, 0f, z);
         HasGate = true;

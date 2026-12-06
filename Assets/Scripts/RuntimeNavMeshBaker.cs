@@ -19,17 +19,21 @@ public class RuntimeNavMeshBaker : MonoBehaviour
     [Tooltip("Layers that count as walkable / blocking geometry.")]
     public LayerMask includeLayers = 1; // Default layer only (triggers live on Ignore Raycast)
 
+    [Tooltip("Off: nothing uses a NavMesh any more (the clown walks on the tile grid), so baking only costs a freeze at load.")]
+    public bool bakeOnAwake = false;
+
     public static bool IsReady { get; private set; }
 
     NavMeshDataInstance instance;
 
-    void Awake() { Bake(); }
+    void Awake() { if (bakeOnAwake) Bake(); }
 
     public void Bake()
     {
         var sources = new List<NavMeshBuildSource>();
         var markups = new List<NavMeshBuildMarkup>();
         var rootSources = new List<NavMeshBuildSource>();
+        if (roots == null) return;
         foreach (Transform root in roots)
         {
             if (!root) continue;
