@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// A cabinet or dresser the player can search with E. Each one holds either nothing or an energy drink
-/// (refills stamina). It can be searched once. Built from primitives, no colliders (never blocks the grid).
+/// A cabinet or dresser the player can search with E. Each one holds nothing, an energy drink (refills stamina)
+/// or a card. It can be searched once per round (every cabinet refills at the start of the next round). During the hiding phase an unsearched one
+/// has a blue outline. No colliders (never blocks the grid).
+/// Network: the contents only exist on the host. A player asks the host to search; the host answers with what is inside.
 /// </summary>
 public class SearchableObject : MonoBehaviour
 {
@@ -27,14 +29,60 @@ public class SearchableObject : MonoBehaviour
     bool dresser;
     Transform drawer, doorL, doorR;
     Light glow;
-    bool marked; // holds a car key / garage remote the player already knows about
-    static readonly Color WarmColor = new Color(1f, 0.8f, 0.4f);
-    static readonly Color MarkedColor = new Color(0.7f, 0.4f, 1f); // purple
+    OutlineShell outline;
+    public static readonly Color HintColor = new Color(0.25f, 0.6f, 1f); // blue = can be searched
     Vector2Int cachedPlayerTile = new Vector2Int(-999, -999);
     bool cachedReach;
 
     void OnEnable() { All.Add(this); }
     void OnDisable() { All.Remove(this); }
+
+    // ------------------------------------------------------------------ network
+
+    /// <summary>The cabinet's number (spawn order, the same on every computer: the layout comes from a shared seed).</summary>
+    public int Index { get; set; } = -1;
+
+    public static SearchableObject ByIndex(int i)
+    {
+        foreach (SearchableObject o in All) if (o.Index == i) return o;
+        return null;
+    }
+
+    /// <summary>Host: someone is searching it (nobody else can).</summary>
+    public void MarkSearched()
+    {
+        IsSearched = true;
+        cachedPlayerTile = new Vector2Int(-999, -999);
+    }
+
+    public static void WriteNet(MatchNet net)
+    {
+        var list = net.Cabinets;
+        foreach (SearchableObject o in All)
+        {
+            if (o.Index < 0) continue;
+            while (list.Count <= o.Index) list.Add(0);
+            byte v = (byte)(o.IsSearched ? 1 : 0);
+            if (list[o.Index] != v) list[o.Index] = v;
+        }
+    }
+
+    public static void ReadNet(MatchNet net)
+    {
+        var list = net.Cabinets;
+        foreach (SearchableObject o in All)
+        {
+            if (o.Index < 0 || o.Index >= list.Count) continue;
+            bool searched = list[o.Index] != 0;
+            if (searched == o.IsSearched) continue;
+            o.IsSearched = searched;
+            o.cachedPlayerTile = new Vector2Int(-999, -999);
+            if (!searched) { o.openK = 0f; o.SetOpen(0f); } // refilled: closed again
+        }
+    }
+
+    float openK;          // how far the doors / drawer are open (0..1)
+    bool animatingSearch; // the local player's search animation drives the doors
 
     /// <summary>Builds the model and sets the tile. Called by the spawner. Forward (+Z) is the open front.</summary>
     public void Init(GridManager grid, Vector2Int tile, bool isDresser, Contents c, CardType cardType = CardType.Fortify)
@@ -55,30 +103,41 @@ public class SearchableObject : MonoBehaviour
         return cachedReach;
     }
 
+    void Start()
+    {
+        outline = new OutlineShell(transform, 0.05f);
+    }
+
     void Update()
     {
-        if (glow == null) return;
         PlayerController p = PlayerController.Instance;
         GameManager gm = GameManager.Instance;
         GridManager grid = GridManager.Instance;
-        bool near = !IsSearched && p != null && gm != null && grid != null
-                    && gm.CanPlayerAct && !p.IsBusy && !p.IsHidden && IsInReach(p.Tile, grid);
-        // A cabinet that still holds the car key / garage remote glows purple from afar once the player knows about it.
-        bool show = near || (marked && !IsSearched);
-        glow.enabled = show;
-        glow.color = marked ? MarkedColor : WarmColor;
-        glow.range = marked ? 4.5f : 3.2f;
-        if (show) glow.intensity = (marked ? 1.1f : 0.5f) + 0.35f * Mathf.Sin(Time.unscaledTime * 4f);
+        // Only in the hiding phase, and only while it can still be searched.
+        bool show = !IsSearched && gm != null && gm.InHidingPhase;
+        bool near = show && p != null && grid != null && !p.IsBusy && !p.IsHidden && IsInReach(p.Tile, grid);
+        if (outline != null) outline.Show(show, HintColor, near);
+        // Someone else searched it: the doors swing open here too.
+        if (IsSearched && !animatingSearch && openK < 1f)
+        {
+            openK = Mathf.Min(1f, openK + Time.deltaTime / 0.5f);
+            SetOpen(Mathf.SmoothStep(0f, 1f, openK));
+        }
+        if (glow != null)
+        {
+            glow.enabled = near;
+            if (near) glow.intensity = 0.8f + 0.35f * Mathf.Sin(Time.unscaledTime * 4f);
+        }
     }
 
-    /// <summary>Plays the opening animation, then gives the contents to the player.</summary>
-    public IEnumerator SearchRoutine(PlayerController player)
+    /// <summary>Plays the opening animation, then gives the contents (decided by the host) to the player.</summary>
+    public IEnumerator SearchRoutine(PlayerController player, Contents contents, CardType card)
     {
         IsSearched = true;
-        marked = false;
         if (glow) glow.enabled = false;
         AudioManager.Play(AudioManager.Sfx.Rustle);
 
+        animatingSearch = true;
         float t = 0f;
         float open = searchTime * 0.35f;
         while (t < searchTime)
@@ -86,8 +145,11 @@ public class SearchableObject : MonoBehaviour
             t += Time.deltaTime;
             float k = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t / open));
             SetOpen(k);
+            openK = Mathf.Clamp01(t / open);
             yield return null;
         }
+        animatingSearch = false;
+        openK = 1f;
 
         if (contents == Contents.EnergyDrink)
         {
@@ -110,14 +172,13 @@ public class SearchableObject : MonoBehaviour
                     if (IsEscapeItem(held.Value))
                     {
                         // The dropped car key / garage remote must not be lost: it stays in this cabinet.
-                        card = held.Value;
-                        Reopen();
+                        player.LeaveItemInCabinet(this, held.Value);
                     }
                 }
                 else
                 {
                     Toast($"Kept card: {CardInfo.Name(held.Value)}  (left {CardInfo.Name(card)} behind)", CardInfo.Tint(held.Value), 3f);
-                    if (IsEscapeItem(card)) Reopen(); // the car key / garage remote stays in the cabinet, can be taken later
+                    if (IsEscapeItem(card)) player.LeaveItemInCabinet(this, card); // the car key / garage remote stays in the cabinet, can be taken later
                 }
             }
             else
@@ -130,19 +191,35 @@ public class SearchableObject : MonoBehaviour
         else Toast("Nothing but dust.", new Color(0.85f, 0.82f, 0.75f));
     }
 
-    /// <summary>Shows the purple highlight from afar (used to reveal the car key / garage remote cabinets).</summary>
-    public void MarkKnown() { if (!IsSearched) marked = true; }
+    /// <summary>
+    /// New round: closes it and makes it searchable again with new contents. A Decoy, car key or garage remote
+    /// nobody has found yet stays where it is.
+    /// </summary>
+    public void Refill(Contents c, CardType cardType)
+    {
+        if (KeepsSpecialItem) return;
+        IsSearched = false;
+        contents = c;
+        card = cardType;
+        cachedPlayerTile = new Vector2Int(-999, -999);
+        openK = 0f;
+        SetOpen(0f);
+    }
+
+    /// <summary>True if it still holds a Decoy, car key or garage remote nobody found yet (Refill leaves it alone).</summary>
+    public bool KeepsSpecialItem => !IsSearched && contents == Contents.Card && (card == CardType.Decoy || IsEscapeItem(card));
 
     static bool IsEscapeItem(CardType t) { return t == CardType.CarKey || t == CardType.GarageRemote; }
 
-    /// <summary>The cabinet can be searched again (an escape item that was left behind is still inside).</summary>
-    void Reopen()
+    /// <summary>Host: the cabinet can be searched again (an escape item that was left behind is still inside).</summary>
+    public void Reopen(CardType item)
     {
         IsSearched = false;
-        marked = true;
         contents = Contents.Card;
+        card = item;
+        openK = 0f;
+        SetOpen(0f);
         cachedPlayerTile = new Vector2Int(-999, -999);
-        if (glow) glow.enabled = true;
     }
 
     /// <summary>
@@ -152,7 +229,7 @@ public class SearchableObject : MonoBehaviour
     public static void RemoveDecoyCards() { RemoveCardsOfType(CardType.Decoy); }
 
     /// <summary>
-    /// After a card of this type was used up (Decoy placed, Girlfriend placed) no more of that type can be found:
+    /// After a card of this type was used up (Decoy placed) no more of that type can be found:
     /// every cabinet that still holds one gets a different card instead.
     /// </summary>
     public static void RemoveCardsOfType(CardType type)
@@ -182,14 +259,19 @@ public class SearchableObject : MonoBehaviour
 
     // ------------------------------------------------------------------ model
 
-    static Material Mat(Color c)
+    static readonly System.Collections.Generic.Dictionary<string, Material> mats = new System.Collections.Generic.Dictionary<string, Material>();
+
+    /// <summary>Shared material; named after a level material so VisualUpgrade gives it the same texture.</summary>
+    static Material Mat(Color c, string name = null)
     {
+        if (name != null && mats.TryGetValue(name, out Material cached) && cached != null) return cached;
         Shader s = Shader.Find("Universal Render Pipeline/Lit");
         if (s == null) s = Shader.Find("Standard");
         var m = new Material(s);
         m.color = c;
         if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", c);
         if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0.15f);
+        if (name != null) { m.name = name; mats[name] = m; }
         return m;
     }
 
@@ -207,9 +289,9 @@ public class SearchableObject : MonoBehaviour
 
     void BuildModel()
     {
-        Material wood = Mat(new Color(0.2f, 0.125f, 0.08f));
-        Material front = Mat(new Color(0.3f, 0.19f, 0.11f));
-        Material metal = Mat(new Color(0.62f, 0.56f, 0.4f));
+        Material wood = Mat(new Color(0.2f, 0.125f, 0.08f), "HS_DarkWood");
+        Material front = Mat(new Color(0.3f, 0.19f, 0.11f), "HS_Wood");
+        Material metal = Mat(new Color(0.62f, 0.56f, 0.4f), "HS_Metal");
 
         if (dresser)
         {
@@ -247,10 +329,12 @@ public class SearchableObject : MonoBehaviour
         lg.transform.localPosition = new Vector3(0f, 1.1f, 0.9f);
         glow = lg.AddComponent<Light>();
         glow.type = LightType.Point;
-        glow.color = new Color(1f, 0.8f, 0.4f);
+        glow.color = HintColor;
         glow.range = 3.2f;
         glow.intensity = 0.6f;
         glow.shadows = LightShadows.None;
         glow.enabled = false;
+
+        VisualUpgrade.UpgradeAll(gameObject); // wood / metal textures like the rest of the house
     }
 }
