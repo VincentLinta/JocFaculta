@@ -180,16 +180,14 @@ public class MenuScreens : MonoBehaviour
         BuildNameField(mainButtons);
 
         statusText = Txt("Status", m, "", bodyFont, 26, TextAnchor.UpperLeft, new Color(1f, 0.75f, 0.45f));
-        Place(statusText.rectTransform, new Vector2(0f, 1f), new Vector2(620f, -820f), new Vector2(900f, 120f));
+        Place(statusText.rectTransform, new Vector2(0f, 1f), new Vector2(620f, -660f), new Vector2(900f, 120f));
         statusText.horizontalOverflow = HorizontalWrapMode.Wrap;
 
         BuildJoin(m);
         BuildLobby(m);
 
         bestText = Txt("Best", m, "", bodyFont, 30, TextAnchor.LowerRight, Gold);
-        Place(bestText.rectTransform, new Vector2(1f, 0f), new Vector2(-70f, 60f), new Vector2(800f, 50f));
-        Text ver = Txt("Version", m, "survive as many rounds as you can", bodyFont, 20, TextAnchor.LowerRight, new Color(1f, 1f, 1f, 0.35f));
-        Place(ver.rectTransform, new Vector2(1f, 0f), new Vector2(-70f, 30f), new Vector2(800f, 30f));
+        Place(bestText.rectTransform, new Vector2(1f, 0f), new Vector2(-70f, 175f), new Vector2(800f, 50f));
     }
 
     // ================================================================== build: join + lobby (online)
@@ -212,20 +210,22 @@ public class MenuScreens : MonoBehaviour
     void BuildNameField(RectTransform parent)
     {
         Text label = Txt("NameLabel", parent, "YOUR NAME", bodyFont, 24, TextAnchor.LowerLeft, new Color(0.9f, 0.85f, 0.8f, 0.8f));
-        Place(label.rectTransform, new Vector2(0f, 1f), new Vector2(624f, -700f), new Vector2(420f, 36f));
+        Place(label.rectTransform, new Vector2(1f, 0f), new Vector2(-70f, 122f), new Vector2(416f, 36f));
 
         Image box = Img("NameBox", parent, new Color(0.08f, 0.03f, 0.03f, 0.85f), roundSprite);
         box.type = Image.Type.Sliced;
         box.raycastTarget = true;
-        Place(box.rectTransform, new Vector2(0f, 1f), new Vector2(620f, -734f), new Vector2(420f, 66f));
+        Place(box.rectTransform, new Vector2(1f, 0f), new Vector2(-70f, 50f), new Vector2(420f, 66f));
         Text input = Txt("Text", box.rectTransform, "", bodyFont, 32, TextAnchor.MiddleLeft, Bone);
         Stretch(input.rectTransform);
         input.rectTransform.offsetMin = new Vector2(22f, 0f);
         input.rectTransform.offsetMax = new Vector2(-22f, 0f);
         input.supportRichText = false;
+        input.verticalOverflow = VerticalWrapMode.Overflow; // the font is taller than the box: don't clip the letters
         Text placeholder = Txt("Placeholder", box.rectTransform, "Player", bodyFont, 30, TextAnchor.MiddleLeft, new Color(1f, 1f, 1f, 0.3f));
         Stretch(placeholder.rectTransform);
         placeholder.rectTransform.offsetMin = new Vector2(22f, 0f);
+        placeholder.verticalOverflow = VerticalWrapMode.Overflow;
         nameInput = box.gameObject.AddComponent<InputField>();
         nameInput.textComponent = input;
         nameInput.placeholder = placeholder;
@@ -355,7 +355,7 @@ public class MenuScreens : MonoBehaviour
         if (lobbyPanel.gameObject.activeSelf != lobby) lobbyPanel.gameObject.SetActive(lobby);
 
         statusText.text = NetSession.Status;
-        statusText.rectTransform.anchoredPosition = lobby ? new Vector2(136f, -1075f) : new Vector2(620f, -820f);
+        statusText.rectTransform.anchoredPosition = lobby ? new Vector2(136f, -1075f) : new Vector2(620f, -660f);
 
         if (join) for (int i = 0; i < joinButtons.Count; i++) UpdateButton(joinButtons[i], dt, appear);
         if (!lobby) return;
